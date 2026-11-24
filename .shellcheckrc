@@ -1,0 +1,4 @@
+# shellcheck reads this from the repo root. The tools source "$DEMIARCH_ROOT/lib/...", so
+# look for those files under core/, one level up from core/bin and core/tools.
+source-path=SCRIPTDIR/..
+external-sources=true

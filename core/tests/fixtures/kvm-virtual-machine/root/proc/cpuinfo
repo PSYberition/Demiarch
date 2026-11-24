@@ -1,0 +1,16 @@
+processor	: 0
+vendor_id	: AuthenticAMD
+model name	: AMD Example Virtual Processor
+
+processor	: 1
+vendor_id	: AuthenticAMD
+model name	: AMD Example Virtual Processor
+
+processor	: 2
+vendor_id	: AuthenticAMD
+model name	: AMD Example Virtual Processor
+
+processor	: 3
+vendor_id	: AuthenticAMD
+model name	: AMD Example Virtual Processor
+

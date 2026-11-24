@@ -1,0 +1,9 @@
+nvidia-580xx-dkms (nouveau until then)
+DRI_PRIME=1
+on this hybrid laptop the integrated GPU runs the screen
+!the kms hook is removed
+!nvidia-prime
+Dry run: nothing was changed
+Multilib: switched on
+32-bit graphics: lib32-mesa lib32-vulkan-intel
+!lib32-nvidia-utils

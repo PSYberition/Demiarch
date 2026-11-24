@@ -1,0 +1,6 @@
+amd-ucode
+vulkan-radeon
+Dry run: nothing was changed
+LIB32_DRIVERS="no"
+32-bit graphics: none
+!Multilib: switched on

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# title: Update
+# summary: Snapshot, upgrade, check the kernel and drivers, then report
+# order: 50
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+
+not_built_yet "update" ""

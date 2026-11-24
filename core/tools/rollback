@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# title: Rollback
+# summary: Return to the last snapshot
+# order: 60
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+
+not_built_yet "rollback" ""

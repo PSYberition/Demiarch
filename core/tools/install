@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# title: Install
+# summary: Install packages and applications from the Demiarch package modules
+# order: 10
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch install               pick a package module from a menu
+#   demiarch install NAME...       install those modules, or a plain package when no module
+#                                  exists
+#   demiarch install --profile NAME
+#                                  install the modules of a desktop profile, then its files
+#   demiarch install --list        list the modules and whether each is installed
+#   demiarch install --dry-run ... say what would be installed, change nothing
+#   demiarch install --yes ...     answer yes for packages from the official repositories
+#   demiarch install --yes-aur ... also build AUR packages without asking (only when given)
+#
+# A name is a module when core/packages/<name>.conf exists: that file says where the package
+# comes from, which services to enable, which files to link and any setup. Steam is one.
+# Anything else is installed from the official repositories, or from the AUR when it is not
+# in them. The AUR is still asked about. --profile native is the tiling desktop.
+#
+# --yes never builds anything from the AUR. Without --yes-aur, AUR packages are still asked
+# about, and an unattended run with no terminal skips them. The same switches as variables are
+# DEMIARCH_ASSUME_YES=1 and DEMIARCH_ASSUME_AUR=1.
+#
+# Running it again is fine: packages that are already installed are skipped. Services, links
+# and setup still run, so a second run finishes anything the first one missed.
+#
+# This tool works on a running system. Installing the base system onto a blank disk from the
+# Arch ISO is a different job, see the setup tool.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/ui.sh"
+source "$DEMIARCH_ROOT/lib/packages.sh"
+
+# usage: the comment block between the first two divider lines above.
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+# status NAME: "installed" when every package of the module is already here.
+status() {
+  local -a left
+  read -ra left < <(missing_list "$(module_get "$1" repo) $(module_get "$1" aur)")
+  local n=${#left[@]}
+  (( n == 0 )) && echo installed || echo "$n to install"
+}
+
+list_modules() {
+  local m
+  while read -r m; do
+    printf '  %-14s %-14s %s\n' "$m" "$(status "$m")" "$(module_get "$m" description)"
+  done < <(modules)
+}
+
+menu() {
+  local -a items=() names=(); local m
+  while read -r m; do
+    items+=("$(module_get "$m" title)|$(status "$m"): $(module_get "$m" description)")
+    names+=("$m")
+  done < <(modules)
+  (( ${#names[@]} )) || { warn "no package modules found in $DEMIARCH_PACKAGES_DIR"; return 1; }
+  items+=("Back|Leave without installing anything"); names+=("")
+  ui_menu "Install" "Pick a package module to install." "${items[@]}" || return 0
+  [[ -n ${names[MENU_CHOICE]} ]] || return 0
+  module_install "${names[MENU_CHOICE]}"
+}
+
+main() {
+  local -a want=() profile=''
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run) export DEMIARCH_DRY_RUN=1 ;;
+      -y|--yes)     export DEMIARCH_ASSUME_YES=1 ;;
+      --yes-aur)    export DEMIARCH_ASSUME_AUR=1 ;;
+      --profile)    profile=${2:-}
+                    [[ -n $profile ]] || { warn "--profile needs a name"; return 1; }
+                    shift ;;
+      -l|--list)    list_modules; return 0 ;;
+      -h|--help)    usage; return 0 ;;
+      -*)           warn "unknown option $1"; usage >&2; return 1 ;;
+      *)            want+=("$1") ;;
+    esac
+    shift
+  done
+
+  # The Arch ISO is a live system. Packages installed there vanish on reboot.
+  # A chroot into the new system is not the ISO, even though it can see /run/archiso.
+  if on_iso; then
+    warn "this is the Arch ISO, not an installed system; packages installed here are lost \
+on reboot"
+    die "run Demiarch's install.sh to install the base system first"
+  fi
+
+  local rc=0
+  if [[ -n $profile ]]; then
+    install_profile "$profile" || rc=1
+  fi
+  if (( ${#want[@]} == 0 )); then
+    [[ -n $profile ]] && return "$rc"
+    menu
+    return
+  fi
+  local m
+  for m in "${want[@]}"; do module_install "$m" || rc=1; done
+  return "$rc"
+}
+main "$@"

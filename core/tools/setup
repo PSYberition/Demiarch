@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# title: Setup
+# summary: Erase whole disks and install the base system (from the Arch ISO)
+# order: 5
+# menu: no
+# only: iso
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Takes whole disks to a base system, then runs demiarch install inside the new system to
+# finish. It is hidden from the menu and refuses to run anywhere but the Arch ISO.
+#
+# It always erases every disk it is given, completely: no old partitions are kept or reused,
+# and it never installs next to another system. It shows each disk with its size, model and
+# serial, warns in red, and waits for a typed "erase" that names the disks. It is not safe to
+# run again on a finished install: running it again starts over and erases those disks again.
+# Microcode and graphics drivers come from lib/hardware.sh, and the result is saved as
+# /etc/demiarch/hardware.conf in the new system. Until it is written, core/install.sh (or the
+# install.sh bootstrap at the repo root) does this job.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+
+# Wiping disks must never be possible from an installed system, whatever way this is started.
+on_iso || die "setup only runs from the Arch ISO. This is an installed system, so nothing \
+was touched."
+need_root
+
+not_built_yet "setup" "Until then, run Demiarch's install.sh."

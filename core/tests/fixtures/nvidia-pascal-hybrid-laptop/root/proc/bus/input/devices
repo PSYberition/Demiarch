@@ -1,0 +1,6 @@
+I: Bus=0018 Vendor=0000 Product=0001 Version=0100
+N: Name="EXMP0001:01 0000:0001 Touchpad"
+S: Sysfs=/devices/pci0000:00/0000:00:15.1/i2c_designware.1/i2c-8/i2c-EXMP0001:01/input/input9
+B: PROP=5
+B: ABS=260800000000003
+

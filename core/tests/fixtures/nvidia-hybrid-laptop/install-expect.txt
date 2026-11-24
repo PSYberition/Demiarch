@@ -1,0 +1,11 @@
+intel-ucode
+vulkan-intel
+nvidia-open
+nvidia-prime
+GPU_HYBRID="yes"
+STORAGE_DISKS="/dev/nvme0n1"
+ROOT_FILESYSTEM="btrfs"
+BOOTLOADER="limine"
+Dry run: nothing was changed
+Multilib: switched on
+32-bit graphics: lib32-mesa lib32-vulkan-intel lib32-nvidia-utils

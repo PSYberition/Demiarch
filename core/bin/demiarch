@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# demiarch: the one command users run. It starts the right tool and does nothing else.
+#
+#   demiarch              open the menu
+#   demiarch <tool> ...   run a tool directly, passing the rest of the arguments to it
+#   demiarch help         list the tools
+#   demiarch version      print the toolbox version
+#
+# Each tool is its own script in ../tools. A tool is any executable file there, and it
+# describes itself in comments near the top, which is how it shows up in the menu:
+#
+#   # summary: One line saying what the tool does
+#   # order: 40          where it sits in the menu, lowest first
+#   # menu: no           optional, hides it from the menu (it still runs by name)
+#   # only: iso          optional, the tool exists only on the Arch ISO. Anywhere else it is
+#                        hidden from the menu and the help list, and refuses to run.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+DEMIARCH_ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+export DEMIARCH_ROOT
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/ui.sh"
+
+DEMIARCH_TOOLS_DIR=$DEMIARCH_ROOT/tools
+
+# meta FILE KEY: read "# KEY: value" from a tool's header.
+meta() { sed -n "1,20s/^# $2: *//p" "$1" | head -n 1; }
+
+# available TOOLFILE: false for an ISO-only tool when this is not the ISO.
+available() { [[ $(meta "$1" only) != iso ]] || on_iso; }
+
+# tool_names: every tool that can run here, in menu order.
+tool_names() {
+  local f
+  for f in "$DEMIARCH_TOOLS_DIR"/*; do
+    [[ -f $f && -x $f ]] || continue
+    available "$f" || continue
+    printf '%s\t%s\n' "$(meta "$f" order)" "$(basename "$f")"
+  done | sort -t$'\t' -k1,1n -k2,2 | cut -f2
+}
+
+cmd_help() {
+  printf '%sdemiarch %s%s\n\n' "$C_BOLD" "$(demiarch_version)" "$C_RESET"
+  printf 'Run demiarch on its own to open the menu, or run a tool directly:\n\n'
+  local t
+  while read -r t; do
+    printf '  demiarch %-10s %s\n' "$t" "$(meta "$DEMIARCH_TOOLS_DIR/$t" summary)"
+  done < <(tool_names)
+  printf '\n  demiarch %-10s %s\n  demiarch %-10s %s\n\n' help "Show this list" version "Print the version"
+}
+
+run_tool() {
+  local t=$1; shift
+  [[ $t =~ ^[a-z][a-z0-9-]*$ && -x $DEMIARCH_TOOLS_DIR/$t ]] || {
+    warn "there is no tool called '$t'"; cmd_help >&2; return 1; }
+  available "$DEMIARCH_TOOLS_DIR/$t" || {
+    warn "'$t' only runs from the Arch ISO, and this is an installed system"; return 1; }
+  DEMIARCH_TOOL=$t "$DEMIARCH_TOOLS_DIR/$t" "$@"
+}
+
+cmd_menu() {
+  local -a items=() ids=()
+  local t label
+  while read -r t; do
+    [[ $(meta "$DEMIARCH_TOOLS_DIR/$t" menu) == no ]] && ! { [[ $(meta "$DEMIARCH_TOOLS_DIR/$t" only) == iso ]] && on_iso; } && continue
+    label=$(meta "$DEMIARCH_TOOLS_DIR/$t" title); label=${label:-${t^}}
+    items+=("$label|$(meta "$DEMIARCH_TOOLS_DIR/$t" summary)"); ids+=("$t")
+  done < <(tool_names)
+  items+=("Quit|Leave the menu"); ids+=("")
+
+  while true; do
+    clear 2>/dev/null || true
+    printf '\n'
+    if ! ui_menu "Demiarch $(demiarch_version)" "What would you like to do?" "${items[@]}"; then break; fi
+    [[ -n ${ids[MENU_CHOICE]} ]] || break
+    clear 2>/dev/null || true
+    # A tool that fails must not close the menu, so run it with errors allowed.
+    run_tool "${ids[MENU_CHOICE]}" || true
+    ui_pause
+  done
+}
+
+case ${1:-} in
+  '')              cmd_menu ;;
+  help|-h|--help)  cmd_help ;;
+  version|-V|--version) demiarch_version; echo ;;
+  *)               run_tool "$@" ;;
+esac

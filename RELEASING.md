@@ -1,0 +1,55 @@
+# Releasing
+
+The `install.sh` bootstrap at the repo root installs one pinned release:
+the GitHub tag archive
+
+    https://github.com/PSYberition/Demiarch/archive/refs/tags/<tag>.tar.gz
+
+checked against the SHA-256 written in `install.sh` (`release_tag` and
+`pinned_tarball_sha256` near the top of `main`). The checksum of a tag
+archive can only be known after the tag exists, so a release takes two
+commits on `main`: the tagged one, then one that pins its checksum.
+
+## Why the checksum lives in the script
+
+The checksum is embedded in `install.sh` on `main` rather than fetched
+from a release asset next to the tarball:
+
+- The script and the tarball come from different places (the `main`
+  branch and the tag), so a moved tag or a swapped archive is caught. A
+  `.sha256` downloaded from the same release would change along with it.
+- It needs nothing else to exist: no release asset to upload or keep in
+  sync, and nothing extra to download on the ISO.
+- With no checksum pinned, the bootstrap refuses to install.
+
+GitHub generates tag archives on request. It keeps their bytes stable for
+tags, but if that ever changes the bootstrap fails safely with a checksum
+mismatch. The fix is then to attach a tarball made with `git archive` to
+the release, point the download in `install.sh` at that asset, and pin its
+checksum instead.
+
+## Steps
+
+1. Make sure the quick tests and ShellCheck pass (see the README).
+2. Tag the release commit on `main` and push the tag. Never move or reuse
+   a tag once it is pushed:
+
+       git tag -a v0.1.0 -m "Demiarch 0.1.0"
+       git push origin v0.1.0
+
+3. Download the tag archive and take its checksum:
+
+       curl -fsSL -o Demiarch-0.1.0.tar.gz \
+         https://github.com/PSYberition/Demiarch/archive/refs/tags/v0.1.0.tar.gz
+       sha256sum Demiarch-0.1.0.tar.gz
+
+4. In `install.sh` on `main`, set `release_tag` to the tag and
+   `pinned_tarball_sha256` to that checksum. Commit and push.
+5. Create the GitHub release for the tag. Attaching the `sha256sum` output
+   as `Demiarch-0.1.0.tar.gz.sha256` is optional; it is for people who
+   check by hand, and the bootstrap does not use it.
+6. Check the published bootstrap from the Arch ISO or an Arch machine (a dry run works
+   outside the ISO and changes nothing):
+
+       curl -fsSL https://raw.githubusercontent.com/PSYberition/Demiarch/main/install.sh \
+         | bash -s -- --dry-run

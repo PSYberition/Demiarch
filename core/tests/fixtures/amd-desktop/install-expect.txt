@@ -1,0 +1,10 @@
+pacstrap -C <copy with multilib> -K /mnt base linux
+amd-ucode
+vulkan-radeon
+the btrfs hook is added
+Dry run: nothing was changed
+/dev/nvme0n1p2
+/dev/sda1  all of /dev/sda  btrfs
+-d single -m raid1
+Multilib: switched on
+32-bit graphics: lib32-mesa lib32-vulkan-radeon

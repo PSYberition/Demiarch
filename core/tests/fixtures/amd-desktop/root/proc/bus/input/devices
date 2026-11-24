@@ -1,0 +1,6 @@
+I: Bus=0003 Vendor=0000 Product=0003 Version=0111
+N: Name="Example USB Optical Mouse"
+S: Sysfs=/devices/pci0000:00/0000:00:14.0/usb1/1-2/input/input3
+B: PROP=0
+B: EV=17
+

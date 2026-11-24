@@ -1,0 +1,2 @@
+DEMIARCH_DISKS="/dev/nvme0n1 /dev/sda"
+DEMIARCH_LAYOUT=single

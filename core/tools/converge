@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# title: Converge
+# summary: Make this machine match the repo
+# order: 30
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+
+not_built_yet "converge" ""

@@ -1,0 +1,356 @@
+# shellcheck shell=bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Demiarch package helpers. Source after common.sh:
+#   source "$DEMIARCH_ROOT/lib/packages.sh"
+#
+# A package module is a small .conf file in core/packages/, plain key=value lines:
+#
+#   title="Fonts"                      name shown in the menu
+#   description="One line about it"    shown beside the name
+#   repo="pkg1 pkg2"                   packages from the official repositories
+#   aur="pkg3"                         packages built from the AUR (asked about first)
+#   depends="other"                    other modules to install first
+#   services="foo.service"             system services to enable
+#   user_services="bar.socket"         services for the account, enabled at login
+#   multilib="yes"                     switch on the multilib repository first
+#   gpu32="yes"                        also install the 32-bit graphics libraries for the
+#                                      GPU this computer actually has (from hardware detection)
+#   links="path:dest path:dest"        files to symlink. path is under the toolbox, dest is
+#                                      where it should appear (~ is the account's home)
+#   setup="some_function"              a shell command run after the packages are in place
+#
+# demiarch install NAME uses the module when one exists, and only then falls back to a plain
+# pacman or AUR install. That is the same path the base installer uses inside the new system.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+
+DEMIARCH_PACKAGES_DIR=$DEMIARCH_ROOT/packages
+DEMIARCH_AUR_CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch/aur
+
+# shellcheck source=core/lib/desktop.sh
+source "$DEMIARCH_ROOT/lib/desktop.sh"
+
+# modules: the name of every module, one per line.
+modules() { local f; for f in "$DEMIARCH_PACKAGES_DIR"/*.conf; do [[ -f $f ]] && basename "$f" .conf; done; }
+
+# module_get NAME KEY: read one value from a module without running it as a script.
+module_get() {
+  local file=$DEMIARCH_PACKAGES_DIR/$1.conf
+  [[ $1 =~ ^[a-z][a-z0-9-]*$ && -f $file ]] || return 1
+  conf_get "$file" "$2"
+}
+
+# module_repo_packages NAME: repository packages, including the detected 32-bit graphics
+# libraries when the module asks for them. The module file never names a GPU vendor.
+module_repo_packages() {
+  local name=$1 repo gpu32
+  repo=$(module_get "$name" repo) || return 1
+  gpu32=$(module_get "$name" gpu32)
+  if [[ $gpu32 == yes ]]; then
+    hardware_ensure
+    if [[ -z $HW_GPU_PACKAGES_32BIT ]]; then
+      warn "$name: no 32-bit graphics driver matches this computer"
+    elif [[ $(hardware_local_setting LIB32_DRIVERS) == no ]]; then
+      warn "LIB32_DRIVERS=no is set, but $name needs the 32-bit graphics libraries, so they are installed"
+    fi
+    repo+=" ${HW_GPU_PACKAGES_32BIT}"
+  fi
+  printf '%s' "$repo"
+}
+
+# missing PACKAGE...: print the ones that are not installed (names or anything that provides them).
+missing() { [[ $# -eq 0 ]] || pacman -T "$@" 2>/dev/null || true; }
+
+# missing_list "pkg1 pkg2": same as missing, for a list held in one string; always prints one line.
+missing_list() { local -a p; local out; read -ra p <<<"$1"; out=$(missing "${p[@]}"); echo "${out//$'\n'/ }"; }
+
+# as_root COMMAND...: run a command as root, with sudo when needed.
+as_root() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+
+# Answering questions for unattended runs. The two are separate on purpose:
+#   DEMIARCH_ASSUME_YES=1   yes to pacman for packages from the official repositories
+#   DEMIARCH_ASSUME_AUR=1   yes to building AUR packages, and to the pacman prompts of those builds
+# DEMIARCH_ASSUME_YES alone never builds anything from the AUR.
+
+# ────────────────────────────────────────────────────────────────────────────────── multilib ──
+# pacman_conf_enable_multilib FILE: switch on the multilib repository (the 32-bit packages that
+# Steam and Wine need) in a pacman.conf. Arch ships its section commented out; a file without
+# one gets it added. Running it again changes nothing.
+pacman_conf_enable_multilib() {
+  local file=$1
+  grep -q '^\[multilib\]' "$file" && return 0
+  sed -i '/^#\[multilib\]$/,/^#Include/ s/^#//' "$file"
+  grep -q '^\[multilib\]' "$file" && return 0
+  printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> "$file"
+}
+
+# ensure_multilib: switch multilib on in the system pacman.conf and refresh the databases
+# once, so the 32-bit packages can be found.
+ensure_multilib() {
+  local file=/etc/pacman.conf
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    if [[ ! -f $file ]] || ! grep -q '^\[multilib\]' "$file"; then
+      echo "would switch on the multilib repository"
+    fi
+    return 0
+  fi
+  [[ -f $file ]] || die "there is no $file to switch multilib on in"
+  if ! grep -q '^\[multilib\]' "$file"; then
+    if [[ $EUID -eq 0 ]]; then
+      pacman_conf_enable_multilib "$file"
+    else
+      # sudo starts a new shell, so the function has to be handed over.
+      sudo bash -c "$(declare -f pacman_conf_enable_multilib); pacman_conf_enable_multilib $(printf '%q' "$file")"
+    fi
+  fi
+  [[ -n ${_MULTILIB_SYNCED:-} ]] && return 0
+  as_root pacman -Sy --noconfirm
+  _MULTILIB_SYNCED=1
+}
+
+# ────────────────────────────────────────────────────────────────────────────────── official ──
+repo_install() {
+  (( $# )) || return 0
+  local -a yes=(); [[ -n ${DEMIARCH_ASSUME_YES:-} ]] && yes=(--noconfirm)
+  as_root pacman -S --needed "${yes[@]}" -- "$@"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────────────── AUR ──
+# Our own small AUR function: clone the package's git repository, build it with makepkg, install
+# it with pacman. Makepkg refuses to run as root, so this runs as the normal user. Dependencies
+# that live in the repositories are installed by makepkg itself; dependencies that live in the
+# AUR are built first, the same way.
+
+# aur_deps DIR: the dependency names of a built-from-source package, version limits removed.
+aur_deps() {
+  (cd "$1" && makepkg --printsrcinfo) \
+    | sed -n -E 's/^[[:space:]]*(depends|makedepends) = ([^<>=: ]+).*/\2/p' | sort -u
+}
+
+# aur_install PACKAGE [DEPTH]
+aur_install() {
+  local pkg=$1 depth=${2:-0} dir dep
+  local -a yes=(); [[ -n ${DEMIARCH_ASSUME_AUR:-} ]] && yes=(--noconfirm)
+  [[ $pkg =~ ^[a-zA-Z0-9@._+-]+$ ]] || die "'$pkg' is not a valid package name"
+  (( depth <= 5 )) || die "AUR dependencies of $pkg go more than 5 levels deep; stopping"
+  [[ $EUID -ne 0 ]] || die "AUR packages are built as a normal user, not root"
+  { command -v makepkg && command -v git; } >/dev/null || die "makepkg and git are needed (install base-devel and git)"
+
+  dir=$DEMIARCH_AUR_CACHE/$pkg
+  mkdir -p "$DEMIARCH_AUR_CACHE"
+  if [[ -d $dir/.git ]]; then git -C "$dir" pull --ff-only --quiet
+  else git clone --quiet "https://aur.archlinux.org/$pkg.git" "$dir"; fi
+  [[ -f $dir/PKGBUILD ]] || die "$pkg is not in the AUR (no PKGBUILD found)"
+
+  # Anything we need that neither pacman nor an installed package provides must be in the AUR too.
+  # shellcheck disable=SC2046
+  for dep in $(missing $(aur_deps "$dir")); do
+    pacman -Si "$dep" >/dev/null 2>&1 && continue          # makepkg -s installs repo packages
+    log "$pkg needs $dep from the AUR first"
+    aur_install "$dep" $((depth + 1))
+  done
+
+  log "Building $pkg"
+  (cd "$dir" && makepkg -si --needed "${yes[@]}")
+}
+
+# aur_warning PACKAGE...: say plainly what AUR packages are, and ask before going on.
+aur_warning() {
+  printf '\n%sAUR packages%s are built from build scripts written by other people. Arch does not\n' "$C_YELLOW$C_BOLD" "$C_RESET"
+  printf 'review them. These would be built on this machine:\n\n'
+  printf '  %s\n' "$@"
+  printf '\nThe build script for each is kept in %s if you want to read it.\n' "$DEMIARCH_AUR_CACHE"
+  if [[ -n ${DEMIARCH_ASSUME_AUR:-} ]]; then
+    printf 'Building them without asking, because the AUR was answered yes in advance.\n'
+    return 0
+  fi
+  ask_yes_no "Build these from the AUR?"
+}
+
+# ───────────────────────────────────────────────────────────────────────────────────── apply ──
+# apply_links SPEC...: symlink each "source:dest". source is relative to the toolbox unless
+# it starts with /. dest may start with ~ for the account's home.
+apply_links() {
+  local spec source dest home user group
+  (( $# )) || return 0
+  home=$(config_home)
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); group=$(id -gn "$user"); fi
+  for spec in "$@"; do
+    [[ $spec == *:* ]] || die "a link has to look like source:destination, not $spec"
+    source=${spec%%:*}
+    dest=${spec#*:}
+    [[ $source == /* ]] || source=$DEMIARCH_ROOT/$source
+    dest=${dest/#\~/$home}
+    [[ -e $source ]] || die "missing file to link: $source"
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'would link %s -> %s\n' "$dest" "$source"
+      continue
+    fi
+    ensure_user_dir "$(dirname "$dest")"
+    ln -sfn "$source" "$dest"
+    [[ $EUID -eq 0 ]] && chown -h "$user:$group" "$dest"
+  done
+}
+
+# enable_services SERVICE...: system services. Names may omit the .service suffix.
+enable_services() {
+  local svc
+  for svc in "$@"; do
+    [[ -n $svc ]] || continue
+    [[ $svc == *.* ]] || svc+=.service
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then printf 'would enable %s\n' "$svc"; continue; fi
+    as_root systemctl enable "$svc"
+  done
+}
+
+# enable_user_services SERVICE...: enable a service for the account. In a running login,
+# systemctl --user does it. During install there is no user session, so the symlink is
+# written the same way systemctl would, from the unit's WantedBy line.
+enable_user_services() {
+  local svc unit wanted home dir user group
+  (( $# )) || return 0
+  home=$(config_home)
+  if [[ $EUID -eq 0 ]]; then user=$(config_user); group=$(id -gn "$user"); fi
+  for svc in "$@"; do
+    [[ -n $svc ]] || continue
+    [[ $svc == *.* ]] || svc+=.service
+    unit=/usr/lib/systemd/user/$svc
+    if [[ ! -f $unit ]]; then warn "there is no user service called $svc"; continue; fi
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then printf 'would enable %s for the account\n' "$svc"; continue; fi
+    if [[ $EUID -ne 0 ]] && systemctl --user show-environment >/dev/null 2>&1; then
+      systemctl --user enable "$svc"
+      continue
+    fi
+    wanted=$(sed -n 's/^WantedBy=//p' "$unit" | head -n1)
+    wanted=${wanted%% *}
+    wanted=${wanted:-default.target}
+    dir=$home/.config/systemd/user/${wanted}.wants
+    ensure_user_dir "$dir"
+    ln -sfn "$unit" "$dir/$svc"
+    [[ $EUID -eq 0 ]] && chown -h "$user:$group" "$dir/$svc"
+  done
+}
+
+# run_setup COMMAND: a module's setup command. It is a function from this toolbox, not a
+# string from the person installing.
+run_setup() {
+  [[ -n ${1:-} ]] || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf 'would run setup: %s\n' "$1"
+    return 0
+  fi
+  # shellcheck disable=SC2294
+  eval "$1"
+}
+
+# ──────────────────────────────────────────────────────────────────────────────── plain names ──
+# plain_install NAME: no module exists. Official repository first, the AUR only after that.
+plain_install() {
+  local name=$1
+  [[ $name =~ ^[a-zA-Z0-9@._+-]+$ ]] || die "'$name' is not a package name"
+  log "$name"
+  if pacman -Si -- "$name" >/dev/null 2>&1; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+      printf 'no module for %s; would install it from the repositories\n' "$name"
+      return 0
+    fi
+    repo_install "$name"
+    ok "$name is installed"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf 'no module for %s, and it is not in the repositories; would build it from the AUR\n' "$name"
+    return 0
+  fi
+  if aur_warning "$name"; then
+    aur_install "$name"
+    ok "$name is installed"
+  else
+    warn "skipped $name"
+    return 1
+  fi
+}
+
+# ─────────────────────────────────────────────────────────────────────────────────── modules ──
+# In-progress modules, so a depends loop stops instead of recursing forever.
+_MODULE_STACK=' '
+
+# module_install NAME: install one module. With DEMIARCH_DRY_RUN=1 it only says what it would do.
+# A name with no module is handed to plain_install.
+module_install() {
+  local name=$1 depth=${2:-0}
+  local title repo aur depends services user_services multilib gpu32 links setup
+  if [[ ! -f $DEMIARCH_PACKAGES_DIR/$name.conf ]]; then
+    # A name typed by a person may be a plain package. A name pulled in by depends= is a module.
+    (( depth == 0 )) || die "the module $name is listed as a dependency but does not exist"
+    plain_install "$name"
+    return
+  fi
+  [[ $_MODULE_STACK != *" $name "* ]] || die "the modules depend on each other in a loop, at $name"
+  (( depth <= 8 )) || die "module dependencies of $name go more than 8 levels deep; stopping"
+  title=$(module_get "$name" title) || { warn "there is no package module called '$name'"; return 1; }
+  repo=$(module_repo_packages "$name")
+  aur=$(module_get "$name" aur)
+  depends=$(module_get "$name" depends)
+  services=$(module_get "$name" services)
+  user_services=$(module_get "$name" user_services)
+  multilib=$(module_get "$name" multilib)
+  gpu32=$(module_get "$name" gpu32)
+  links=$(module_get "$name" links)
+  setup=$(module_get "$name" setup)
+
+  local old_stack=$_MODULE_STACK
+  _MODULE_STACK+="$name "
+  local dep
+  for dep in $depends; do module_install "$dep" $((depth + 1)); done
+  _MODULE_STACK=$old_stack
+
+  local -a need_repo need_aur link_list service_list user_service_list
+  read -ra need_repo < <(missing_list "$repo")
+  read -ra need_aur  < <(missing_list "$aur")
+  read -ra link_list <<< "$links"
+  read -ra service_list <<< "$services"
+  read -ra user_service_list <<< "$user_services"
+
+  log "${title:-$name}"
+  local configuring=0
+  (( ${#service_list[@]} + ${#user_service_list[@]} + ${#link_list[@]} )) && configuring=1
+  [[ -n $setup || $multilib == yes || $gpu32 == yes ]] && configuring=1
+
+  if (( ${#need_repo[@]} + ${#need_aur[@]} == 0 )); then
+    if (( ! configuring )); then ok "already installed"; return 0; fi
+    ok "packages already installed"
+  elif [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    (( ${#need_repo[@]} )) && printf 'would install from the repositories: %s\n' "${need_repo[*]}"
+    (( ${#need_aur[@]} ))  && printf 'would build from the AUR: %s\n' "${need_aur[*]}"
+  else
+    [[ $multilib == yes || $gpu32 == yes ]] && ensure_multilib
+    repo_install "${need_repo[@]}"
+    if (( ${#need_aur[@]} )); then
+      if aur_warning "${need_aur[@]}"; then
+        local p; for p in "${need_aur[@]}"; do aur_install "$p"; done
+      else
+        warn "skipped the AUR packages: ${need_aur[*]}"
+      fi
+    fi
+  fi
+
+  # Dry run still says what the services, links and setup would do.
+  if [[ -n ${DEMIARCH_DRY_RUN:-} && ( $multilib == yes || $gpu32 == yes ) ]]; then
+    ensure_multilib
+  fi
+  enable_services "${service_list[@]}"
+  enable_user_services "${user_service_list[@]}"
+  apply_links "${link_list[@]}"
+  run_setup "$setup"
+  if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then ok "${title:-$name} is installed"; fi
+}
+
+# install_profile NAME: install every module a desktop profile lists, in order.
+install_profile() {
+  local name=$1 reason module
+  reason=$(desktop_profile_ready "$name") || die "$reason"
+  log "Desktop: $(desktop_profile_get "$name" title)"
+  for module in $(desktop_profile_modules "$name"); do
+    DEMIARCH_PROFILE=$name module_install "$module"
+  done
+}

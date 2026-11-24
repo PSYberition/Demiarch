@@ -1,0 +1,7 @@
+intel-ucode
+nvidia-open
+the kms hook is removed
+NVIDIA_DRIVER="nvidia-open"
+Dry run: nothing was changed
+Multilib: switched on
+32-bit graphics: lib32-mesa lib32-nvidia-utils

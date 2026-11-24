@@ -1,0 +1,30 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 34,
+  "spacing": 8,
+  "modules-left": ["custom/hint"],
+  "modules-center": ["clock"],
+  "modules-right": ["pulseaudio", "network", "tray"],
+  "custom/hint": {
+    "format": " Super+R  apps     Super+Q  terminal     Super+E  files     Super+F1  keys ",
+    "tooltip": false
+  },
+  "clock": {
+    "format": "{:%a %-d %b   %H:%M}"
+  },
+  "pulseaudio": {
+    "format": " {volume}% ",
+    "format-muted": " muted ",
+    "scroll-step": 5
+  },
+  "network": {
+    "format-wifi": " {essid} ",
+    "format-ethernet": " connected ",
+    "format-disconnected": " offline ",
+    "tooltip-format": "{ifname}"
+  },
+  "tray": {
+    "spacing": 10
+  }
+}

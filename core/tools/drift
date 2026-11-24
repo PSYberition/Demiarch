@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# title: Drift
+# summary: List what is installed here that the repo doesn't know about
+# order: 40
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+
+not_built_yet "drift" ""

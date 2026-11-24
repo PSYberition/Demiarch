@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# title: Hardware
+# summary: Detect this machine and write hardware.conf
+# order: 20
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch hardware              show what was detected, in plain words
+#   demiarch hardware --print      the same
+#   demiarch hardware --write      also write hardware.conf
+#   demiarch hardware --dry-run    show the summary and the hardware.conf it would write, and
+#                                  where, without writing anything
+#
+# Where --write puts the file: DEMIARCH_HARDWARE_FILE when it is set. Otherwise, as root on an
+# installed system, /etc/demiarch/hardware.conf, and anywhere else ./hardware.conf.
+#
+# Works on the Arch ISO and on an installed system, and needs no root; only writing to /etc
+# does. Detection lives in lib/hardware.sh, which core/install.sh uses too.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/hardware.sh"
+
+# usage: the comment block between the first two divider lines above.
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+# target_file: where --write puts hardware.conf.
+target_file() {
+  if [[ -n ${DEMIARCH_HARDWARE_FILE:-} ]]; then echo "$DEMIARCH_HARDWARE_FILE"
+  elif [[ $EUID -eq 0 ]] && ! on_iso; then echo /etc/demiarch/hardware.conf
+  else echo "$PWD/hardware.conf"; fi
+}
+
+# row LABEL VALUE: one line of the summary.
+row() { printf '  %-14s %s\n' "$1" "$2"; }
+
+summary() {
+  local index line machine
+  log "This machine"
+  machine=$(hardware_trim "$HW_MACHINE_VENDOR $HW_MACHINE_MODEL")
+  row Machine "${machine:-unknown}"
+  row Type "$HW_CHASSIS$([[ $HW_BATTERY == yes ]] && echo ', has a battery')"
+  [[ $HW_VIRTUALIZATION == none ]] || row Virtual "yes, a $HW_VIRTUALIZATION virtual machine"
+  row Boots "$( [[ $HW_BOOT_MODE == uefi ]] && echo "UEFI, ${HW_UEFI_BITS}-bit" || echo \
+    "old BIOS mode")"
+  row Processor "${HW_CPU_MODEL:-unknown} ($HW_CPU_THREADS threads)"
+  row Microcode "${HW_MICROCODE:-none needed}"
+  row Memory "$HW_RAM_GIB GiB"
+
+  log "Graphics"
+  if (( HW_GPU_COUNT == 0 )); then row GPU "none found"; fi
+  for index in "${!HW_GPU_VENDOR[@]}"; do
+    line="${HW_GPU_VENDOR[index]^} ${HW_GPU_ID[index]}"
+    [[ -n ${HW_GPU_NAME[index]} ]] && line="${HW_GPU_NAME[index]} (${HW_GPU_ID[index]})"
+    [[ ${HW_GPU_BOOT[index]} == yes ]] && line+=", shows the boot screen"
+    row "GPU $(( index + 1 ))" "$line"
+  done
+  if [[ $HW_GPU_HYBRID == yes ]]; then
+    row Hybrid "yes: the $HW_GPU_PRIMARY GPU drives the screen, the other one is used on demand"
+    row Offload "run a program on the second GPU with $HW_GPU_OFFLOAD"
+  fi
+  row Drivers "${HW_GPU_PACKAGES:-none}"
+  [[ -n $HW_GPU_AUR ]] && row "From the AUR" "$HW_GPU_AUR"
+  if [[ $HW_LIB32_DRIVERS == yes ]]; then
+    row "32-bit" "$HW_GPU_PACKAGES_32BIT (from multilib, for Steam and Wine)"
+  elif [[ -n $HW_GPU_PACKAGES_32BIT ]]; then
+    row "32-bit" "turned off in local.conf (LIB32_DRIVERS=no)"
+  fi
+  [[ -n $HW_HYPRLAND_ENV ]] && row Hyprland "env $HW_HYPRLAND_ENV"
+  if [[ $HW_NVIDIA_SUPPORTED == no ]]; then
+    warn "this NVIDIA card is older than Turing (GTX 16xx, RTX 20xx). The current driver no" \
+      "longer supports it; it needs $HW_GPU_AUR from the AUR, or the open nouveau driver."
+    [[ $HW_GPU_HYBRID == yes ]] && warn "on this hybrid laptop the integrated GPU runs the" \
+      "screen either way, and nouveau runs the NVIDIA GPU (DRI_PRIME=1) until then."
+  fi
+
+  log "Drives"
+  (( HW_DISK_COUNT )) || row Drive "none found"
+  for index in "${!HW_DISK_NAME[@]}"; do
+    row "${HW_DISK_NAME[index]}" "$(hardware_disk_label "$index")"
+  done
+  [[ -n $HW_ROOT_FILESYSTEM ]] && row "Root" "$HW_ROOT_FILESYSTEM, bootloader $HW_BOOTLOADER"
+
+  log "Everything else"
+  row Wi-Fi "$HW_WIFI${HW_WIFI_INTERFACES:+ ($HW_WIFI_INTERFACES)}"
+  row Ethernet "${HW_ETHERNET_INTERFACES:-none}"
+  row Bluetooth "$HW_BLUETOOTH"
+  row Touchpad "$HW_TOUCHPAD"
+  row Touchscreen "$HW_TOUCHSCREEN"
+  if (( HW_MONITOR_COUNT )); then
+    for index in "${!HW_MONITOR[@]}"; do
+      row "Monitor $(( index + 1 ))" "${HW_MONITOR[index]}"
+    done
+  fi
+  return 0
+}
+
+write_conf() {
+  local file=$1 directory
+  directory=$(dirname "$file")
+  if [[ ! -d $directory ]]; then
+    mkdir -p "$directory" 2>/dev/null || die "couldn't create $directory; try it with sudo"
+  fi
+  [[ -w $directory ]] || die "can't write to $directory; try it with sudo"
+  # Write a new file and move it into place, so a reader never sees half a file.
+  hardware_conf > "$file.new"
+  mv -f "$file.new" "$file"
+  ok "wrote $file"
+}
+
+main() {
+  local action=print
+  while (( $# )); do
+    case $1 in
+      -p|--print)   action='print' ;;
+      -w|--write)   action='write' ;;
+      -n|--dry-run) action='dry-run' ;;
+      -h|--help)    usage; return 0 ;;
+      *)            warn "unknown option $1"; usage >&2; return 1 ;;
+    esac
+    shift
+  done
+
+  hardware_detect
+  summary
+  case $action in
+    write)   write_conf "$(target_file)" ;;
+    dry-run) log "Would write $(target_file)"; hardware_conf ;;
+  esac
+}
+main "$@"
