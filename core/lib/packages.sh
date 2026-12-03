@@ -146,30 +146,111 @@ repo_install() {
 # normal user, or by pacman when this runs as root); dependencies that live in the AUR are
 # built first, the same way.
 
-# aur_deps DIR: the dependency names of a built-from-source package, version limits removed.
-# makepkg will not run as root, so this always runs as the config account.
-aur_deps() {
-  # $1 is expanded by the inner bash, not this one.
-  # shellcheck disable=SC2016
-  as_config_user bash -c 'cd "$1" && makepkg --printsrcinfo' bash "$1" \
-    | sed -n -E 's/^[[:space:]]*(depends|makedepends) = ([^<>=: ]+).*/\2/p' | sort -u
+# ── AUR names are not always package names ──
+# A dependency in a PKGBUILD is a *name that something provides*: "libastal" is provided by the
+# package libastal-git, and no AUR repository called libastal exists. (Cloning
+# https://aur.archlinux.org/libastal.git returns an empty repository, which is how a real
+# install once failed with "libastal is not in the AUR".) So every name goes through the AUR RPC
+# first, and only the resolved PackageBase is ever cloned. One PackageBase can build several
+# packages (a split package), so a base is built and installed once.
+
+DEMIARCH_AUR_RPC=${DEMIARCH_AUR_RPC:-https://aur.archlinux.org/rpc/v5}
+
+# aur_rpc_get PATH: one RPC request, the JSON on standard output. Tests replace this function.
+aur_rpc_get() {
+  curl -fsSL --retry 3 -m 30 -- "$DEMIARCH_AUR_RPC/$1"
 }
 
-# aur_install PACKAGE [DEPTH]
-# When this runs as root (the first install inside the new system), repository
-# dependencies are installed here, the package is built as the new account, and
-# the finished package is installed with pacman. The account is not asked for a
-# sudo password.
+# aur_json_rows: read RPC JSON on standard input, print "Name<TAB>PackageBase<TAB>NumVotes" for
+# every result. The RPC writes each result's keys in alphabetical order, so Name, NumVotes and
+# PackageBase always appear in that order (and are reordered here). Plain text tools only: the Arch ISO has no jq.
+aur_json_rows() {
+  grep -oE '"(Name|NumVotes|PackageBase)":("([^"\\]|\\.)*"|[0-9]+)' \
+    | sed -E 's/^"[A-Za-z]+"://; s/^"//; s/"$//' \
+    | paste -d'\t' - - - \
+    | awk -F'\t' -v OFS='\t' '{ print $1, $3, $2 }'
+}
+
+# aur_dep_name DEP: "libfoo>=1.2: why" -> "libfoo". Version limits and notes are removed.
+aur_dep_name() { local d=${1%%[<>=:]*}; printf '%s' "${d// /}"; }
+
+# aur_urlencode STRING: percent-encode what a package name may hold (+ and @ are legal).
+aur_urlencode() { local s=$1; s=${s//+/%2B}; s=${s//@/%40}; printf '%s' "$s"; }
+
+# aur_info_base NAME: the PackageBase of an AUR package called exactly NAME. Fails when none.
+aur_info_base() {
+  local name=$1 row
+  row=$(aur_rpc_get "info?arg[]=$(aur_urlencode "$name")" | aur_json_rows \
+    | awk -F'\t' -v n="$name" '$1 == n { print $2; exit }') || return 1
+  [[ -n $row ]] && printf '%s' "$row"
+}
+
+# aur_provider_base NAME: the PackageBase of an AUR package that *provides* NAME. When several
+# do, prefer NAME-git (the upstream development build the AUR names are usually built around),
+# then the most voted. Fails when nothing provides it.
+aur_provider_base() {
+  local name=$1 rows
+  rows=$(aur_rpc_get "search/$(aur_urlencode "$name")?by=provides" | aur_json_rows) || return 1
+  [[ -n $rows ]] || return 1
+  printf '%s\n' "$rows" | awk -F'\t' -v n="$name" '
+    { score = $3 + 0; if ($1 == n "-git") score += 1000000
+      if (score > best || NR == 1) { best = score; base = $2 } }
+    END { print base }'
+}
+
+# aur_resolve NAME: the PackageBase to clone for a name (a package, or something it provides).
+aur_resolve() {
+  aur_info_base "$1" || aur_provider_base "$1"
+}
+
+# aur_deps DIR: the dependency names of a built-from-source package, version limits removed, and
+# without anything the same PKGBUILD builds itself (a split package's own subpackages).
+# makepkg will not run as root, so this always runs as the config account.
+aur_deps() {
+  local srcinfo
+  # $1 is expanded by the inner bash, not this one.
+  # shellcheck disable=SC2016
+  srcinfo=$(as_config_user bash -c 'cd "$1" && makepkg --printsrcinfo' bash "$1")
+  aur_srcinfo_deps <<< "$srcinfo"
+}
+
+# aur_srcinfo_deps: .SRCINFO text on standard input; the outside dependencies on standard output.
+aur_srcinfo_deps() {
+  awk '
+    { sub(/^[ \t]+/, "") }
+    /^pkgname = /  { own[$3] = 1 }
+    /^provides = / { v = $3; sub(/[<>=].*/, "", v); own[v] = 1 }
+    /^(depends|makedepends) = / { d = $3; sub(/[<>=:].*/, "", d); want[d] = 1 }
+    END { for (d in want) if (!(d in own)) print d }' | sort -u
+}
+
+# Bases built in this run (a split package builds once), and the ones in progress (a loop stops).
+_AUR_BUILT=' '
+_AUR_STACK=' '
+
+# aur_install NAME [DEPTH]
+# NAME is a package or anything a package provides. When this runs as root (the first install
+# inside the new system), repository dependencies are installed here, the package is built as the
+# new account, and the finished packages are installed with pacman. The account is not asked for
+# a sudo password.
 aur_install() {
-  local pkg=$1 depth=${2:-0} dir dep cache
-  local -a yes=() need_repo=() built=()
+  local pkg=$1 depth=${2:-0} base dir dep cache file
+  local -a yes=() need_repo=() built=() existing=()
   [[ -n ${DEMIARCH_ASSUME_AUR:-} ]] && yes=(--noconfirm)
   [[ $pkg =~ ^[a-zA-Z0-9@._+-]+$ ]] || die "'$pkg' is not a valid package name"
-  (( depth <= 5 )) || die "AUR dependencies of $pkg go more than 5 levels deep; stopping"
-  { command -v makepkg && command -v git; } >/dev/null || die "makepkg and git are needed (install base-devel and git)"
+  (( depth <= 8 )) || die "AUR dependencies of $pkg go more than 8 levels deep; stopping"
+  { command -v makepkg && command -v git && command -v curl; } >/dev/null \
+    || die "makepkg, git and curl are needed (install base-devel, git and curl)"
+
+  base=$(aur_resolve "$pkg") \
+    || die "$pkg is not in the AUR, and no AUR package provides it"
+  [[ $base =~ ^[a-zA-Z0-9@._+-]+$ ]] || die "the AUR returned a strange package base: $base"
+  [[ $_AUR_BUILT != *" $base "* ]] || return 0
+  [[ $_AUR_STACK != *" $base "* ]] || die "the AUR packages depend on each other in a loop, at $base"
+  [[ $base == "$pkg" ]] || log "$pkg is provided by $base"
 
   cache=$(aur_cache_dir)
-  dir=$cache/$pkg
+  dir=$cache/$base
   if [[ $EUID -eq 0 ]]; then
     ensure_user_dir "$cache"
   else
@@ -178,22 +259,25 @@ aur_install() {
   if [[ -d $dir/.git ]]; then
     as_config_user git -C "$dir" pull --ff-only --quiet
   else
-    as_config_user git clone --quiet "https://aur.archlinux.org/$pkg.git" "$dir"
+    as_config_user git clone --quiet "https://aur.archlinux.org/$base.git" "$dir"
   fi
-  [[ -f $dir/PKGBUILD ]] || die "$pkg is not in the AUR (no PKGBUILD found)"
+  [[ -f $dir/PKGBUILD ]] || die "$base is not in the AUR (no PKGBUILD found)"
 
-  # Anything we need that neither pacman nor an installed package provides must be in the AUR too.
+  _AUR_STACK+="$base "
+  # Anything we need that neither pacman nor an installed package provides must come from the
+  # repositories, or from the AUR first.
   # shellcheck disable=SC2046
   for dep in $(missing $(aur_deps "$dir")); do
-    if pacman -Si "$dep" >/dev/null 2>&1; then
+    if repo_has "$dep"; then
       need_repo+=("$dep")
       continue
     fi
-    log "$pkg needs $dep from the AUR first"
+    log "$base needs $dep from the AUR first"
     aur_install "$dep" $((depth + 1))
   done
+  _AUR_STACK=${_AUR_STACK/ $base / }
 
-  log "Building $pkg"
+  log "Building $base"
   if [[ $EUID -eq 0 ]]; then
     repo_install "${need_repo[@]}"
     # $1 / $@ are expanded by the inner bash, not this one.
@@ -201,11 +285,24 @@ aur_install() {
     as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
     # shellcheck disable=SC2016
     mapfile -t built < <(as_config_user bash -c 'cd "$1" && makepkg --packagelist' bash "$dir")
-    (( ${#built[@]} )) || die "makepkg built no package for $pkg"
-    as_root pacman -U --needed "${yes[@]}" -- "${built[@]}"
+    # A split package lists every subpackage; install the ones that were built (debug packages
+    # are not needed).
+    for file in "${built[@]}"; do
+      [[ -f $file && $file != *-debug-* ]] && existing+=("$file")
+    done
+    (( ${#existing[@]} )) || die "makepkg built no package for $base"
+    as_root pacman -U --needed "${yes[@]}" -- "${existing[@]}"
   else
     (cd "$dir" && makepkg -si --needed "${yes[@]}")
   fi
+  _AUR_BUILT+="$base "
+}
+
+# repo_has NAME: true when the official repositories have a package called NAME, or one that
+# provides it (pacman -Si only knows real names).
+repo_has() {
+  pacman -Si -- "$1" >/dev/null 2>&1 \
+    || pacman -Sp --noconfirm -- "$1" </dev/null >/dev/null 2>&1
 }
 
 # aur_warning PACKAGE...: say plainly what AUR packages are, and ask before going on.
