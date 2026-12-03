@@ -108,6 +108,72 @@ rest):
 There is no disk encryption yet. `demiarch setup` is still a stub;
 `core/install.sh` does that job today.
 
+## Universal netinstall USB stick
+
+One small ISO that you flash once. It boots straight into the Demiarch
+installer, so nobody has to open a shell or type `curl | bash`, and it
+never goes out of date: the stick holds no installer. Each boot it
+downloads the newest `install.sh` (which checks the pinned release's
+SHA-256, as above), so a stick flashed months ago still installs the
+latest Demiarch.
+
+**Make and use the stick**
+
+1. Download `demiarch-netinstall-x86_64.iso` and its `.sha256` from the
+   [`iso-latest` release](https://github.com/PSYberition/Demiarch/releases/tag/iso-latest)
+   (direct link:
+   `https://github.com/PSYberition/Demiarch/releases/download/iso-latest/demiarch-netinstall-x86_64.iso`).
+   Check it with `sha256sum -c demiarch-netinstall-x86_64.iso.sha256`.
+2. Write it to a USB stick with a tool that writes the image as is
+   (balenaEtcher, Rufus in DD mode, or `dd`). This erases the stick.
+3. Boot the computer from the stick in UEFI mode and pick
+   **Demiarch Installer**.
+4. Follow the pages on the screen:
+   - **Connect.** If there is no internet, a Wi-Fi list appears (with a
+     hidden-network option and "I plugged in a cable"). Nothing to type
+     except the Wi-Fi password.
+   - **Get ready.** It sets the clock from the network and refreshes the
+     Arch signing keys, which is what makes an old stick work. Details go
+     to `/tmp/demiarch-live.log`.
+   - **Install.** It downloads the newest installer and starts the guided
+     installer described above.
+   - If the installer closes or fails, a menu offers *Start Demiarch
+     installer again*, *Open rescue shell*, *Reboot* and *Power off*.
+
+**Advanced.** On the welcome page, *Advanced: choose a version* lists
+recent releases. The same is available as `demiarch-live --version
+v0.1.4` and `demiarch-live --list-versions`. A release's `install.sh` is
+the one published with its tag, and it pins the release before it (see
+[RELEASING.md](RELEASING.md)), so the screen after the download says which
+release will be installed. Options after `--` go to the installer
+unchanged (`demiarch-live -- --dry-run`).
+
+**Rescue shells.** tty1 runs the installer. tty2 and tty3 (Ctrl+Alt+F2,
+F3) are ordinary root rescue shells, and `demiarch-install` in any shell
+starts the installer again. Add `demiarch.shell` to the kernel command line
+(press `e` on the boot menu entry) to get a plain shell on tty1 instead.
+
+**Build it yourself.** `iso/build.sh` layers a small overlay
+(`iso/overlay/`) onto Arch's own `releng` archiso profile, so the kernel,
+firmware, boot modes and package list are whatever Arch ships on the day
+you build, with nothing to keep up to date here:
+
+```
+sudo pacman -S archiso squashfs-tools libisoburn mtools dosfstools edk2-ovmf
+sudo iso/build.sh --out ~/iso --work /var/tmp/demiarch-iso
+# writes demiarch-netinstall-<date>-x86_64.iso and a .sha256 file next to it
+iso/build.sh --check-only      # no root or archiso needed: checks the overlay and scripts
+```
+
+**Free builds on GitHub.** `.github/workflows/build-iso.yml` builds the
+ISO on a free runner inside the official `archlinux` image (privileged, so
+`mkarchiso` can work) and uploads the ISO and checksum as a workflow
+artifact. Run it from the Actions tab with *publish_release* ticked to
+replace the files on the rolling `iso-latest` release, which keeps one
+download link that never changes. It also rebuilds and publishes on the
+1st of January, April, July and October, so the stick's kernel and
+firmware stay current. Changes under `iso/` run only the quick checks.
+
 ## After install
 
 `demiarch` is on the path. Run it with no arguments for a menu, or call a
@@ -220,8 +286,12 @@ core/tests/run-hardware-tests.sh
 core/tests/run-install-plan-tests.sh
 core/tests/run-desktop-tests.sh
 core/tests/run-bootstrap-tests.sh
+core/tests/run-aur-tests.sh
+core/tests/run-wizard-tests.sh
+core/tests/run-iso-tests.sh
 shellcheck -x install.sh core/install.sh core/bin/demiarch core/lib/*.sh \
-  core/tools/* core/tests/*.sh core/desktops/shared/hypr/*.sh
+  core/tools/* core/tests/*.sh core/desktops/shared/hypr/*.sh \
+  iso/build.sh iso/profiledef.sh iso/overlay/airootfs/usr/local/bin/demiarch-live
 ```
 
 `core/tests/check-hyprland-config.sh` asks Hyprland itself whether each
@@ -264,6 +334,11 @@ core/
   packages/   one .conf module per optional package
   desktops/   standard/, tiling/, and shared/ (Hyprland Lua, bars, scripts)
   tests/      quick tests, an optional VM install, and fixtures/
+iso/
+  build.sh    builds the netinstall ISO from Arch's releng profile
+  profiledef.sh  Demiarch branding added to releng's profile
+  overlay/    files added to the live system (the demiarch-live installer start)
+.github/workflows/build-iso.yml   the free ISO build
 ```
 
 Per-machine files are generated on the machine and are not committed.

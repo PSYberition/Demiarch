@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Demiarch live bootstrap: what the Demiarch USB stick shows after it boots. Nobody has to open
+# a shell or type "curl | bash". On tty1 it:
+#
+#   1. gets this computer online (a Wi-Fi picker, or "I plugged in a cable"),
+#   2. sets the clock and refreshes the Arch signing keys, so an old stick still works,
+#   3. downloads the newest Demiarch install.sh (or the one from a chosen release) and runs it.
+#
+# install.sh already downloads the pinned Demiarch release and checks its SHA-256, so this
+# stick never contains the installer itself and never needs to be flashed again.
+#
+#   demiarch-live                   guided start (also: demiarch-install)
+#   demiarch-live --version v0.1.4  use the install.sh published with that release
+#   demiarch-live --list-versions   print the recent release tags and stop
+#   demiarch-live --plain           no full-screen pages, plain questions on a line
+#   demiarch-live -- --dry-run      options after -- go to the installer unchanged
+#
+# When the installer closes or fails, a menu offers: start the installer again, open a rescue
+# shell, reboot, or power off. tty2 and tty3 are ordinary rescue shells. Boot with
+# demiarch.shell on the kernel command line to get a shell on tty1 instead of this program.
+# Everything it does is logged in /tmp/demiarch-live.log.
+#
+# The screens come from core/lib/wizard.sh (copied onto the stick by iso/build.sh), so they look
+# like the installer's own. Test hooks: DEMIARCH_TUI_IN, DEMIARCH_TUI_OUT (see wizard.sh),
+# DEMIARCH_LIVE_BASE_URL, DEMIARCH_LIVE_RELEASES_URL, DEMIARCH_LIVE_LOG, DEMIARCH_LIVE_LIB,
+# DEMIARCH_LIVE_SYSNET.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+
+# shellcheck disable=SC2034  # WIZ_STEPS and S_* are read by wizard.sh
+live_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+LIVE_BASE_URL=${DEMIARCH_LIVE_BASE_URL:-https://raw.githubusercontent.com/PSYberition/Demiarch}
+LIVE_RELEASES_URL=${DEMIARCH_LIVE_RELEASES_URL:-\
+https://api.github.com/repos/PSYberition/Demiarch/releases?per_page=15}
+LIVE_PROBE_URL=${DEMIARCH_LIVE_PROBE_URL:-https://raw.githubusercontent.com}
+LIVE_LOG=${DEMIARCH_LIVE_LOG:-/tmp/demiarch-live.log}
+LIVE_INSTALL_LOG=${DEMIARCH_INSTALL_LOG:-/tmp/demiarch-install.log}
+LIVE_SYSNET=${DEMIARCH_LIVE_SYSNET:-/sys/class/net}
+
+LIVE_VERSION=''        # '' means the newest install.sh on main
+LIVE_PLAIN=0           # 1: no full-screen pages
+LIVE_TUI=0             # 1 while the full-screen pages are showing
+LIVE_STEP=Connect
+LIVE_FORCE=0          # 1: show the Wi-Fi picker even though the probe says online
+LIVE_ARGS=()           # options for the installer, after --
+LIVE_TAG=''            # the release the downloaded install.sh will fetch
+LIVE_STEP_LABELS=() LIVE_STEP_STATE=()
+S_DONE='+' S_NOW='>' S_TODO='.'   # plain marks; wizard.sh's wiz_init picks nicer ones
+
+for live_dir in "${DEMIARCH_LIVE_LIB:-}" /usr/local/lib/demiarch \
+    "$live_here/../../../../../../core/lib"; do
+  [[ -n $live_dir && -r $live_dir/wizard.sh ]] || continue
+  # shellcheck disable=SC1090,SC1091  # the stick gets its own copy; tests use the repo's
+  source "$live_dir/wizard.sh"
+  break
+done
+unset live_dir
+declare -F wiz_menu >/dev/null || { echo "demiarch-live: wizard.sh is missing" >&2; exit 1; }
+
+live_log() { printf '%s %s\n' "$(date +%T 2>/dev/null)" "$*" >> "$LIVE_LOG" 2>/dev/null || true; }
+
+# ──────────────────────────────────────────────────────────────────────────────── screens ──
+# One set of questions for both ways of showing them: full-screen pages (wizard.sh), or lines
+# of text when there is no proper terminal (a serial console, a test, --plain).
+live_ui_init() {
+  (( LIVE_TUI )) && return 0
+  if (( ! LIVE_PLAIN )) && wiz_available; then
+    WIZ_STEPS=(Connect "Get ready" Download Install)
+    wiz_init
+    LIVE_TUI=1
+  fi
+}
+
+live_ui_leave() {
+  if (( LIVE_TUI )); then wiz_leave; LIVE_TUI=0; fi
+}
+
+# live_menu STEP TITLE BODY DEFAULT ITEM...  (ITEM is "Label|detail"). Sets WIZ_CHOICE. 1 = back.
+live_menu() {
+  LIVE_STEP=$1
+  if (( LIVE_TUI )); then wiz_menu "$@"; return; fi
+  local title=$2 body=$3 sel=$4 item i answer; shift 4
+  printf '\n==> %s\n' "$title"
+  [[ -n $body ]] && printf '%s\n' "$body" | fold -s -w 76 | sed 's/^/    /'
+  i=0
+  for item in "$@"; do
+    i=$(( i + 1 ))
+    printf '  %d) %s\n' "$i" "${item%%|*}"
+    [[ $item == *'|'* ]] && printf '       %s\n' "${item#*|}"
+  done
+  while true; do
+    printf 'Choose 1-%d, or q to go back [%d]: ' "$#" "$(( sel + 1 ))"
+    IFS= read -r answer || return 2
+    [[ -n $answer ]] || answer=$(( sel + 1 ))
+    [[ $answer == q ]] && return 1
+    if [[ $answer =~ ^[0-9]+$ ]] && (( answer >= 1 && answer <= $# )); then
+      WIZ_CHOICE=$(( answer - 1 )); return 0
+    fi
+  done
+}
+
+# live_input STEP TITLE BODY LABEL MASK: type a line into WIZ_VALUE. 1 = back.
+live_input() {
+  LIVE_STEP=$1
+  if (( LIVE_TUI )); then wiz_input "$1" "$2" "$3" "$4" '' "$5" ''; return; fi
+  local answer
+  printf '\n==> %s\n' "$2"
+  [[ -n $3 ]] && printf '%s\n' "$3" | fold -s -w 76 | sed 's/^/    /'
+  printf '%s (empty to go back): ' "$4"
+  if [[ $5 == 1 ]]; then IFS= read -rs answer || return 2; echo
+  else IFS= read -r answer || return 2; fi
+  [[ -n $answer ]] || return 1
+  WIZ_VALUE=$answer
+}
+
+# live_message STEP TITLE BODY [BUTTON]: text and one button.
+live_message() {
+  LIVE_STEP=$1
+  if (( LIVE_TUI )); then wiz_message "$1" "$2" "$3" "${4:-Continue}" || true; return 0; fi
+  local answer
+  printf '\n==> %s\n' "$2"
+  printf '%s\n' "$3" | fold -s -w 76 | sed 's/^/    /'
+  printf 'Press Enter to %s. ' "${4:-continue}"
+  IFS= read -r answer || true
+  return 0
+}
+
+# live_show_steps TITLE BODY: a "please wait" page with a tick list (LIVE_STEP_LABELS/STATE).
+live_show_steps() {
+  local body=$2 i mark
+  for i in "${!LIVE_STEP_LABELS[@]}"; do
+    case ${LIVE_STEP_STATE[i]} in
+      ok) mark=$S_DONE ;; run) mark=$S_NOW ;; fail) mark='!' ;; *) mark=$S_TODO ;;
+    esac
+    body+=$'\n'"$mark ${LIVE_STEP_LABELS[i]}"
+  done
+  if (( LIVE_TUI )); then
+    wiz_page_start "$LIVE_STEP" "$1" "$body"
+    wiz_page_end "Please wait. Details are saved in $LIVE_LOG"
+  else
+    printf '\n==> %s\n%s\n' "$1" "$body" | sed '2,$s/^/    /'
+  fi
+}
+
+# ───────────────────────────────────────────────────────────────────────────────── network ──
+# live_online: can this computer reach GitHub? Certificates are ignored on purpose: a stick
+# with a wrong clock must count as online, and the clock is fixed in the next step.
+live_online() { curl -fsS -k --max-time 8 -o /dev/null "$LIVE_PROBE_URL" >/dev/null 2>&1; }
+
+live_wait_online() {
+  local i
+  for (( i = 0; i < ${1:-8}; i++ )); do live_online && return 0; sleep 2; done
+  live_online
+}
+
+# live_wifi_interfaces: the wireless adapters, one per line.
+live_wifi_interfaces() {
+  local path
+  for path in "$LIVE_SYSNET"/*/wireless; do
+    [[ -d $path ]] || continue
+    basename "$(dirname "$path")"
+  done
+}
+
+# live_connect: 0 online, 3 the person asked for the other options (exit menu).
+live_connect() {
+  (( LIVE_FORCE )) || live_online && return 0
+  LIVE_STEP=Connect
+  rfkill unblock wifi >/dev/null 2>&1 || true
+  local wifi name security signal passphrase count hidden
+  local -a items names securities
+  while (( LIVE_FORCE )) || ! live_online; do
+    LIVE_FORCE=0 LIVE_STEP_LABELS=() LIVE_STEP_STATE=()
+    wifi=$(live_wifi_interfaces | head -n 1)
+    if [[ -z $wifi ]]; then
+      live_menu Connect "Let's get online" \
+        "This computer isn't connected to the internet, and Demiarch needs it to download the installer. No Wi-Fi adapter was found. If you have a network cable, plug it in now." 0 \
+        "Check again|I plugged in a cable" "More options|Restart, power off or open a rescue shell" \
+        || return 3
+      [[ $WIZ_CHOICE == 1 ]] && return 3
+      live_log "no wifi adapter, waiting for a cable"
+      live_wait_online 5 || true
+      continue
+    fi
+    live_show_steps "Looking for Wi-Fi networks" "This takes a few seconds."
+    iwctl station "$wifi" scan >>"$LIVE_LOG" 2>&1 || true
+    sleep 3
+    items=() names=() securities=()
+    while IFS=$'\t' read -r name security signal; do
+      [[ -n $name ]] || continue
+      names+=("$name") securities+=("$security")
+      if [[ $security == open ]]; then
+        items+=("$name|No password, $(wiz_signal_words "$signal")")
+      else
+        items+=("$name|Password needed, $(wiz_signal_words "$signal")")
+      fi
+    done < <(iwctl station "$wifi" get-networks 2>/dev/null | wiz_parse_networks)
+    count=${#names[@]}
+    items+=("Search again|Look for networks once more")
+    items+=("Network name not listed|Type the name of a hidden network")
+    items+=("I plugged in a cable|Check the connection again")
+    items+=("More options|Restart, power off or open a rescue shell")
+    live_menu Connect "Pick your Wi-Fi network" \
+      "This computer isn't online yet, and Demiarch needs the internet. Choose your Wi-Fi network from the list." \
+      0 "${items[@]}" || return 3
+    hidden=0
+    if (( WIZ_CHOICE < count )); then
+      name=${names[WIZ_CHOICE]} security=${securities[WIZ_CHOICE]}
+    else
+      case $(( WIZ_CHOICE - count )) in
+        0) continue ;;
+        1) live_input Connect "Hidden network" "Type the exact name of the Wi-Fi network." \
+             "Network name" 0 || continue
+           name=$WIZ_VALUE hidden=1 security=psk
+           live_menu Connect "Does \"$name\" need a password?" "" 0 \
+             "Yes|It has a password" "No|Anyone can join it" || continue
+           [[ $WIZ_CHOICE == 1 ]] && security=open ;;
+        2) live_log "waiting for a cable"; live_wait_online 5 || true; continue ;;
+        *) return 3 ;;
+      esac
+    fi
+    passphrase=''
+    if [[ $security != open ]]; then
+      live_input Connect "Password for $name" \
+        "Type the Wi-Fi password. It is hidden as you type." "Wi-Fi password" 1 || continue
+      passphrase=$WIZ_VALUE
+    fi
+    live_show_steps "Connecting to $name" "This takes a few seconds."
+    live_join_wifi "$wifi" "$name" "$passphrase" "$hidden"
+    live_wait_online 8 || live_message Connect "That didn't work" \
+      "Couldn't get online with \"$name\". Check the password and try again, or pick another network." \
+      "Try again"
+  done
+  live_log "online"
+  return 0
+}
+
+# live_join_wifi INTERFACE NAME PASSPHRASE HIDDEN: iwctl does the joining.
+live_join_wifi() {
+  local -a command=(iwctl)
+  [[ -n $3 ]] && command+=(--passphrase "$3")
+  if [[ $4 == 1 ]]; then command+=(station "$1" connect-hidden "$2")
+  else command+=(station "$1" connect "$2"); fi
+  live_log "joining Wi-Fi \"$2\""
+  "${command[@]}" >>"$LIVE_LOG" 2>&1 || true
+}
+
+# ───────────────────────────────────────────────────────────────── clock and signing keys ──
+# live_clock_sync: ask for network time, and when that is blocked, take the time from the
+# HTTP Date header of a well-known site. A wrong clock breaks certificates and signatures.
+live_clock_sync() {
+  local i header
+  timedatectl set-ntp true >>"$LIVE_LOG" 2>&1 || true
+  for (( i = 0; i < 30; i++ )); do
+    [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) == yes ]] \
+      && { live_log "clock synchronised"; return 0; }
+    sleep 1
+  done
+  header=$(curl -fsSI -k --max-time 10 https://archlinux.org 2>>"$LIVE_LOG" \
+    | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')
+  if [[ -n $header ]] && date -u -s "$header" >>"$LIVE_LOG" 2>&1; then
+    live_log "clock set from an HTTP header: $header"
+    return 0
+  fi
+  return 1
+}
+
+# live_wait_pacman_init: the stick starts pacman-init.service at boot. That unit is After=
+# time-sync.target, so it can sit "inactive" until NTP is up, or "activating"/"reloading"
+# while it runs pacman-key --init. Wait until it is active, or until it has failed, or
+# until a short grace on "inactive" has passed (default 5s; the caller can then initialise
+# the keyring itself rather than block on NTP). LIVE_PACMAN_INIT_WAIT (default 90) is the
+# cap, in seconds, for an "activating" run.
+live_wait_pacman_init() {
+  local i state
+  local wait=${LIVE_PACMAN_INIT_WAIT:-90}
+  local grace=${LIVE_PACMAN_INIT_GRACE:-5}
+  for (( i = 0; i < wait; i++ )); do
+    state=$(systemctl is-active pacman-init.service 2>/dev/null || true)
+    case $state in
+      active) live_log "pacman-init is ready"; return 0 ;;
+      failed) live_log "pacman-init failed"; return 1 ;;
+      activating|reloading) ;;
+      *)
+        if (( i >= grace )); then
+          live_log "pacman-init is ${state:-unknown}, not waiting any longer"
+          return 1
+        fi
+        ;;
+    esac
+    sleep 1
+  done
+  live_log "timed out waiting for pacman-init"
+  return 1
+}
+
+# live_keyring_usable: true when pacman-key can already read the keyring.
+live_keyring_usable() { pacman-key --list-keys >/dev/null 2>&1; }
+
+# live_keyring_refresh: new package databases, a newer archlinux-keyring when there is one,
+# and the keys switched on. An old stick otherwise fails with "invalid or corrupted package".
+# If pacman-init has not finished (it waits on NTP), initialise the keyring here: an empty
+# gnupg tmpfs otherwise fails with "sufficient permissions to read the pacman keyring".
+live_keyring_refresh() {
+  live_wait_pacman_init || true
+  if ! live_keyring_usable; then
+    live_log "initialising the pacman keyring"
+    pacman-key --init >>"$LIVE_LOG" 2>&1 || return 1
+    pacman-key --populate archlinux >>"$LIVE_LOG" 2>&1 || return 1
+  fi
+  pacman -Sy --noconfirm >>"$LIVE_LOG" 2>&1 || return 1
+  if [[ -n $(pacman -Qu archlinux-keyring 2>/dev/null) ]]; then
+    live_log "refreshing archlinux-keyring"
+    pacman -S --noconfirm --needed archlinux-keyring >>"$LIVE_LOG" 2>&1 || return 1
+    pacman-key --populate archlinux >>"$LIVE_LOG" 2>&1 || return 1
+  fi
+}
+
+# live_get_ready: both jobs above with a tick list. 0 done, 3 other options.
+live_get_ready() {
+  LIVE_STEP="Get ready"
+  local i failed rc
+  while true; do
+    LIVE_STEP_LABELS=("Setting the clock" "Updating the install keys")
+    LIVE_STEP_STATE=(todo todo)
+    failed=''
+    for i in 0 1; do
+      LIVE_STEP_STATE[i]=run
+      live_show_steps "Getting ready" \
+        "Checking that this computer's clock and keys are up to date. An older stick needs this."
+      rc=0
+      if (( i == 0 )); then live_clock_sync || rc=$?; else live_keyring_refresh || rc=$?; fi
+      if (( rc == 0 )); then
+        LIVE_STEP_STATE[i]=ok
+      else
+        LIVE_STEP_STATE[i]=fail; failed+="${LIVE_STEP_LABELS[i]}, "
+      fi
+    done
+    [[ -z $failed ]] && return 0
+    live_log "not finished: $failed"
+    live_menu "Get ready" "Couldn't finish getting ready" \
+      "This step didn't work: ${failed%, }. The details are in $LIVE_LOG. You can try again, or carry on, though the install may then fail." 0 \
+      "Try again|Run the steps once more" "Carry on anyway|Go to the installer" \
+      "More options|Restart, power off or open a rescue shell" || return 3
+    case $WIZ_CHOICE in 0) continue ;; 1) return 0 ;; *) return 3 ;; esac
+  done
+}
+
+# ──────────────────────────────────────────────────────────────────────────────────── fetch ──
+live_valid_version() { [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; }
+
+live_installer_url() {
+  if [[ -n $LIVE_VERSION ]]; then printf '%s/refs/tags/%s/install.sh\n' "$LIVE_BASE_URL" "$LIVE_VERSION"
+  else printf '%s/main/install.sh\n' "$LIVE_BASE_URL"; fi
+}
+
+# live_list_releases: recent release tags, newest first. The rolling ISO release is left out.
+live_list_releases() {
+  curl -fsSL --max-time 20 "$LIVE_RELEASES_URL" 2>>"$LIVE_LOG" \
+    | grep -oE '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"(v[^"]*)"$/\1/'
+}
+
+# live_fetch URL DEST: download with retries, and refuse anything that is not an install.sh.
+live_fetch() {
+  curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused --connect-timeout 10 \
+    --max-time 120 -o "$2" "$1" >>"$LIVE_LOG" 2>&1 || return 1
+  [[ $(head -c 2 "$2") == '#!' ]] && grep -q 'release_tag=' "$2"
+}
+
+# live_download: fetch install.sh into LIVE_INSTALLER, asking before every retry. 3 = other options.
+live_download() {
+  LIVE_STEP=Download
+  local url
+  url=$(live_installer_url)
+  while true; do
+    LIVE_STEP_LABELS=("Downloading the Demiarch installer") LIVE_STEP_STATE=(run)
+    live_show_steps "Getting the installer" \
+      "This stick doesn't contain the installer. It downloads the newest one, so it never goes out of date."
+    live_log "fetching $url"
+    if live_fetch "$url" "$LIVE_INSTALLER"; then
+      LIVE_TAG=$(sed -n 's/^ *local -r release_tag=\(v[^ ]*\).*/\1/p' "$LIVE_INSTALLER" | head -n 1)
+      live_log "installer downloaded, it installs ${LIVE_TAG:-an unknown release}"
+      if [[ -n $LIVE_VERSION && -n $LIVE_TAG && $LIVE_TAG != "$LIVE_VERSION" ]]; then
+        live_message Download "Which release will be installed" \
+          "You picked $LIVE_VERSION. The installer published with it downloads Demiarch $LIVE_TAG, so that is what you will get. (A release's installer script names the release before it.)" \
+          Continue
+      fi
+      return 0
+    fi
+    live_menu Download "Couldn't download the installer" \
+      "The download failed. Check that the internet connection still works, then try again. The details are in $LIVE_LOG." 0 \
+      "Try again|Download it once more" "Check the Wi-Fi|Pick a network again" \
+      "More options|Restart, power off or open a rescue shell" || return 3
+    case $WIZ_CHOICE in
+      0) ;;
+      1) LIVE_FORCE=1; live_connect || return $? ;;
+      *) return 3 ;;
+    esac
+  done
+}
+
+# live_pick_version: Advanced. Sets LIVE_VERSION. 1 = back to the first page.
+live_pick_version() {
+  LIVE_STEP=Download
+  local tags tag
+  local -a items=("Newest (recommended)|The installer from the main page of Demiarch")
+  LIVE_STEP_LABELS=() LIVE_STEP_STATE=()
+  live_show_steps "Looking up releases" "Asking GitHub for the recent Demiarch releases."
+  tags=$(live_list_releases) || tags=''
+  for tag in $tags; do items+=("$tag|Use the installer published with this release"); done
+  items+=("Type a version|For example v0.1.4")
+  live_menu Download "Which version?" \
+    "Each release has its own installer script. If you're unsure, take the newest." 0 \
+    "${items[@]}" || return 1
+  local last=$(( ${#items[@]} - 1 ))
+  if (( WIZ_CHOICE == 0 )); then LIVE_VERSION=''
+  elif (( WIZ_CHOICE == last )); then
+    live_input Download "Type a version" "The release tag, for example v0.1.4." "Version" 0 \
+      || return 1
+    live_valid_version "$WIZ_VALUE" || {
+      live_message Download "That isn't a version" \
+        "A version looks like v0.1.4. Nothing was changed." Back; return 1; }
+    LIVE_VERSION=$WIZ_VALUE
+  else
+    LIVE_VERSION=$(printf '%s\n' "$tags" | sed -n "${WIZ_CHOICE}p")
+  fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────── the flow ──
+# live_session: welcome, connect, get ready, download, run. Runs in a subshell, so Ctrl+C or a
+# failure always ends in the exit menu. 0 the installer finished, 3 other options, else it
+# stopped without finishing.
+live_session() {
+  LIVE_INSTALLER=$(mktemp /tmp/demiarch-install.XXXXXX.sh)
+  trap 'rm -f "$LIVE_INSTALLER"; live_ui_leave' EXIT
+  live_ui_init
+  local rc
+  while true; do
+    rc=0; live_welcome || rc=$?
+    case $rc in 0) break ;; 3) return 3 ;; esac   # 1 shows the page again
+  done
+  live_connect || return $?
+  live_get_ready || return $?
+  live_download || return $?
+  live_run_installer
+}
+
+# live_welcome: the first page. 0 go on (LIVE_VERSION may be set), 1 show it again, 3 other
+# options.
+live_welcome() {
+  LIVE_STEP=Connect
+  [[ -z $LIVE_VERSION ]] || return 0
+  live_menu Connect "Welcome to Demiarch" \
+"This stick installs Arch Linux with a ready-to-use desktop. It downloads the newest installer from the internet, so it's always up to date.
+
+Nothing on this computer is changed until the last step of the installer, where you confirm." \
+    0 "Install Demiarch|Recommended" \
+    "Advanced: choose a version|Pick an older release instead of the newest" \
+    "More options|Restart, power off or open a rescue shell" || return 1
+  case $WIZ_CHOICE in
+    0) return 0 ;;
+    1) live_connect || return $?
+       live_pick_version || return 1 ;;
+    *) return 3 ;;
+  esac
+}
+
+# live_run_installer: hand the screen to install.sh. 0 only when it ran to the end.
+live_run_installer() {
+  live_ui_leave
+  rm -f "$LIVE_INSTALL_LOG"
+  live_log "starting the installer ${LIVE_ARGS[*]}"
+  local rc=0
+  bash "$LIVE_INSTALLER" "${LIVE_ARGS[@]}" || rc=$?
+  live_log "installer ended with $rc"
+  (( rc == 0 )) && grep -q 'All done\. Remove the USB stick' "$LIVE_INSTALL_LOG" 2>/dev/null \
+    && return 0
+  return 10
+}
+
+live_reboot() { systemctl reboot; }
+live_poweroff() { systemctl poweroff; }
+
+# live_exit_menu MODE: MODE is "installed" after a finished install. 0 start again, 1 rescue
+# shell, 2 rebooting or powering off. The pages never trap anyone: Esc just shows them again.
+live_exit_menu() {
+  local title body
+  local -a labels actions
+  live_ui_init
+  if [[ $1 == installed ]]; then
+    title="Demiarch is installed"
+    body="Remove the USB stick, then restart to start your new computer."
+    labels=("Reboot|Starts your new system" "Power off|Switch this computer off"
+      "Open rescue shell|For people who know Linux"
+      "Start Demiarch installer again|Wipes the chosen drives again after you confirm")
+    actions=(reboot poweroff shell again)
+  else
+    title="The installer closed"
+    body="Nothing is lost: you can start the installer again, or leave. If an install stopped partway, starting it again begins from the beginning."
+    labels=("Start Demiarch installer again|Back to the guided setup"
+      "Open rescue shell|For people who know Linux" "Reboot|Restart this computer"
+      "Power off|Switch this computer off")
+    actions=(again shell reboot poweroff)
+  fi
+  while true; do
+    live_menu Install "$title" "$body" 0 "${labels[@]}" || { (( LIVE_TUI )) && continue; return 1; }
+    live_ui_leave
+    case ${actions[WIZ_CHOICE]} in
+      again) return 0 ;;
+      shell) printf '\nRescue shell. Type  demiarch-install  to start the installer again.\n\n'
+             return 1 ;;
+      reboot) live_reboot; return 2 ;;
+      poweroff) live_poweroff; return 2 ;;
+    esac
+  done
+}
+
+live_usage() {
+  sed -n '/^# Demiarch live bootstrap/,/^# ─/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
+}
+
+live_main() {
+  local mode rc action
+  while (( $# )); do
+    case $1 in
+      -h|--help) live_usage; return 0 ;;
+      --plain|--no-tui) LIVE_PLAIN=1 ;;
+      --list-versions) live_list_releases; return $? ;;
+      --version)
+        [[ -n ${2:-} ]] || { echo "demiarch-live: --version needs a release, like v0.1.4" >&2; return 2; }
+        shift; LIVE_VERSION=$1
+        [[ $LIVE_VERSION == v* ]] || LIVE_VERSION=v$LIVE_VERSION
+        live_valid_version "$LIVE_VERSION" \
+          || { echo "demiarch-live: \"$1\" is not a release like v0.1.4" >&2; return 2; } ;;
+      --) shift; LIVE_ARGS=("$@"); break ;;
+      *) echo "demiarch-live: unknown option $1 (try --help)" >&2; return 2 ;;
+    esac
+    shift
+  done
+  : > "$LIVE_LOG" 2>/dev/null || true
+  dmesg -n 3 2>/dev/null || true       # kernel messages would draw over the pages
+  while true; do
+    rc=0
+    ( live_session ) || rc=$?
+    mode=closed; (( rc == 0 )) && mode=installed
+    live_log "session ended with $rc"
+    action=0
+    live_exit_menu "$mode" || action=$?
+    (( action == 0 )) || return 0
+  done
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  set -uo pipefail
+  live_main "$@"
+fi

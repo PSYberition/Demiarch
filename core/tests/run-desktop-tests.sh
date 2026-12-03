@@ -215,6 +215,7 @@ ly_replaces_sddm() {
   grep -q '^fg = 0x00c0caf5$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^colormix_col1 = 0x001a1b26$' "$repo/packages/ly/config.ini" || return 1
   grep -qF 'waylandsessions = /usr/share/wayland-sessions' "$repo/packages/ly/config.ini" || return 1
+  # shellcheck disable=SC2016  # a literal $, not an expansion
   ! grep -Eq '\$(PREFIX_DIRECTORY|CONFIG_DIRECTORY|PLATFORM_SHUTDOWN_ARG)' "$repo/packages/ly/config.ini" || return 1
   grep -q 'desktop_ly_setup()' "$repo/lib/desktop.sh" || return 1
   grep -q 'getty@tty2.service' "$repo/lib/desktop.sh" || return 1

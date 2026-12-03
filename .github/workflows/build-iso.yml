@@ -1,0 +1,135 @@
+# Builds the Demiarch netinstall ISO on GitHub's free runners ($0 for a public repository).
+#
+#   * Run it by hand from the Actions tab ("Run workflow"). Tick "publish_release" to also
+#     publish the ISO to the rolling iso-latest release, the one stable download link.
+#   * It also runs by itself on the 1st of January, April, July and October, so the kernel
+#     and firmware on the stick stay fresh. Those runs publish iso-latest too.
+#   * A change under iso/ only runs the quick checks (no ISO is built).
+#
+# The ISO is built inside the official archlinux image: mkarchiso needs Arch's own tools, and
+# --privileged lets it mount things while it assembles the image. iso/build.sh layers the
+# overlay onto whatever releng profile that day's archiso ships.
+name: Build ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the ISO to the rolling iso-latest release
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 5 1 1,4,7,10 *'
+  pull_request:
+    paths:
+      - 'iso/**'
+      - 'core/lib/wizard.sh'
+      - 'core/tests/run-iso-tests.sh'
+      - '.github/workflows/build-iso.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'iso/**'
+      - 'core/tests/run-iso-tests.sh'
+      - '.github/workflows/build-iso.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-iso-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Quick checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck and the ISO tests
+        run: |
+          shellcheck -x iso/build.sh iso/profiledef.sh \
+            iso/overlay/airootfs/usr/local/bin/demiarch-live core/tests/run-iso-tests.sh
+          bash core/tests/run-iso-tests.sh
+
+  build:
+    name: Build the ISO
+    needs: check
+    # Pull requests and pushes only run the checks. The ISO is built by hand and on schedule.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: archlinux:latest
+      options: --privileged
+    steps:
+      - name: Install the build tools
+        run: |
+          pacman -Syu --noconfirm --needed \
+            archiso squashfs-tools libisoburn mtools dosfstools edk2-ovmf git
+      - uses: actions/checkout@v4
+      - name: Build
+        # --no-sandbox: pacman's download sandbox needs Landlock, which a container on a
+        # hosted runner may not have. The packages are still checked against Arch's keys.
+        run: |
+          ./iso/build.sh --no-sandbox --out "$PWD/out" --work "$PWD/work"
+          ls -lh out
+      - name: Check the checksum file
+        run: cd out && sha256sum --check ./*.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demiarch-netinstall-iso
+          path: |
+            out/*.iso
+            out/*.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  publish:
+    name: Publish iso-latest
+    needs: build
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: demiarch-netinstall-iso
+          path: dist
+      - name: Publish the rolling release
+        run: |
+          set -euo pipefail
+          cd dist
+          dated=$(ls demiarch-netinstall-*-x86_64.iso)
+          # One file name that never changes, so the download link never changes.
+          cp "$dated" demiarch-netinstall-x86_64.iso
+          sha256sum demiarch-netinstall-x86_64.iso > demiarch-netinstall-x86_64.iso.sha256
+          sum=$(cut -d' ' -f1 demiarch-netinstall-x86_64.iso.sha256)
+          cat > notes.md <<EOF
+          The Demiarch universal netinstall ISO. Flash it to a USB stick, boot it, and follow
+          the pages. It downloads the newest Demiarch installer, so you do not need a new
+          stick for every release. This release is rebuilt every quarter and on request, and
+          its files are replaced each time.
+
+          Built: ${dated} from commit ${GITHUB_SHA}
+
+          SHA-256: ${sum}
+
+          Download: https://github.com/${GH_REPO}/releases/download/iso-latest/demiarch-netinstall-x86_64.iso
+          EOF
+          if gh release view iso-latest >/dev/null 2>&1; then
+            # Point the tag at this commit, then replace the files and the text.
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/iso-latest" \
+              -f sha="${GITHUB_SHA}" -F force=true >/dev/null
+            gh release edit iso-latest --notes-file notes.md --latest=false
+          else
+            gh release create iso-latest --target "${GITHUB_SHA}" --latest=false \
+              --title "Demiarch netinstall ISO (latest)" --notes-file notes.md
+          fi
+          gh release upload iso-latest --clobber \
+            demiarch-netinstall-x86_64.iso demiarch-netinstall-x86_64.iso.sha256
