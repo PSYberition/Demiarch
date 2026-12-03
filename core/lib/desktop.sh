@@ -338,43 +338,36 @@ desktop_install_native() {
   desktop_session_env
 }
 
-# desktop_sddm_setup: a graphical login that offers the Hyprland session.
-# The greeter stays on X11, which starts on machines where the NVIDIA driver or a virtual
-# display makes a Wayland greeter fail. The session itself is Hyprland.
-desktop_sddm_setup() {
-  local file=/etc/sddm.conf.d/demiarch.conf theme=''
-  # elarun is one of the themes sddm itself ships, and it draws with the Qt 5 libraries above.
-  if [[ -d /usr/share/sddm/themes/elarun ]]; then theme=elarun
-  elif [[ -d /usr/share/sddm/themes ]]; then
-    theme=$(find /usr/share/sddm/themes -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | head -n1)
-  fi
+# desktop_ly_setup: a TUI login that offers the Hyprland session.
+# Arch's ly package ships ly@.service. Upstream and the ArchWiki enable it on tty2 and
+# disable getty@tty2.service, because both would otherwise own that TTY. Sessions in
+# /usr/share/wayland-sessions (including demiarch-hyprland.desktop) are picked up automatically.
+desktop_ly_setup() {
+  local file=/etc/ly/config.ini
+  local src=$DEMIARCH_ROOT/packages/ly/config.ini
+  [[ -f $src ]] || die "missing the default ly config: $src"
   if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would write $file (Hyprland as the default session)"
+    echo "would write $file (Tokyo Night colormix login)"
+    echo "would disable getty@tty2.service"
     return 0
   fi
-  local tmp
-  tmp=$(mktemp)
-  {
-    echo '# Written by Demiarch. The login screen is graphical; the session is Hyprland.'
-    echo '[General]'
-    echo 'DisplayServer=x11'
-    echo
-    echo '[Users]'
-    echo 'DefaultSession=demiarch-hyprland.desktop'
-    if [[ -n $theme ]]; then
-      echo
-      echo '[Theme]'
-      echo "Current=$theme"
-    fi
-  } > "$tmp"
+  # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a race.
+  # Disable a leftover sddm unit if an older install still has it, so only ly greets.
   if [[ $EUID -eq 0 ]]; then
-    install -d /etc/sddm.conf.d
-    install -m 644 "$tmp" "$file"
+    install -d /etc/ly
+    install -m 644 "$src" "$file"
+    systemctl disable getty@tty2.service || true
+    if [[ -e /usr/lib/systemd/system/sddm.service ]]; then
+      systemctl disable sddm.service || true
+    fi
   else
-    sudo install -d /etc/sddm.conf.d
-    sudo install -m 644 "$tmp" "$file"
+    sudo install -d /etc/ly
+    sudo install -m 644 "$src" "$file"
+    sudo systemctl disable getty@tty2.service || true
+    if [[ -e /usr/lib/systemd/system/sddm.service ]]; then
+      sudo systemctl disable sddm.service || true
+    fi
   fi
-  rm -f "$tmp"
 }
 
 # desktop_user_dirs: the usual folders (Documents, Downloads, Pictures), as that account.

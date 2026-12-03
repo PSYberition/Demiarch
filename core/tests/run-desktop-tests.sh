@@ -124,6 +124,29 @@ hyprpanel_replaces_waybar() {
   desktop_profile_files native | grep -qw bar.sh
 }
 
+# ly replaced SDDM: the profile, package module, service and default theme agree.
+ly_replaces_sddm() {
+  local modules
+  modules=$(desktop_profile_modules native)
+  [[ $modules == *ly* && $modules != *sddm* ]] || return 1
+  [[ -f $repo/packages/ly.conf && ! -f $repo/packages/sddm.conf ]] || return 1
+  [[ $(module_get ly repo) == ly ]] || return 1
+  [[ $(module_get ly services) == "ly@tty2.service" ]] || return 1
+  [[ $(module_get ly setup) == desktop_ly_setup ]] || return 1
+  [[ -f $repo/packages/ly/config.ini ]] || return 1
+  grep -q '^animation = colormix$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^bigclock = en$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^border_fg = 0x007aa2f7$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^fg = 0x00c0caf5$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^colormix_col1 = 0x001a1b26$' "$repo/packages/ly/config.ini" || return 1
+  # shellcheck disable=SC2016  # $PREFIX_DIRECTORY is a literal ly placeholder
+  grep -qF 'waylandsessions = $PREFIX_DIRECTORY/share/wayland-sessions' "$repo/packages/ly/config.ini" || return 1
+  grep -q 'desktop_ly_setup()' "$repo/lib/desktop.sh" || return 1
+  grep -q 'getty@tty2.service' "$repo/lib/desktop.sh" || return 1
+  ! grep -Rqs 'sddm' "$repo/packages" "$repo/desktops" || return 1
+  ! grep -Rqs 'desktop_sddm' "$repo/lib" || return 1
+}
+
 check "module files have a title and a description" module_files_ok
 check "steam.conf asks for multilib and detected 32-bit graphics" steam_file_ok
 check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
@@ -134,6 +157,7 @@ check "a virtual machine gets software rendering and no nvidia environment" mach
 check "a laptop machine layer uses the keymap and reverses touchpad scrolling" machine_laptop_touchpad
 check "vim is not a module, so install would fall back to pacman" names_dispatch
 check "the native profile uses toggleable HyprPanel instead of Waybar and mako" hyprpanel_replaces_waybar
+check "the native profile uses ly instead of SDDM" ly_replaces_sddm
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

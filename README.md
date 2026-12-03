@@ -76,7 +76,8 @@ a username, a hostname, and whether to install the tiling desktop. It then:
 - unless you declined the desktop, runs `demiarch install` inside the new
   system for the small default set and the native Hyprland profile
 
-The first boot goes to a graphical login, and that login starts Hyprland.
+The first boot goes to a TUI login screen (ly), styled to match the Tokyo Night
+desktop, and that login starts Hyprland.
 The root account is locked; the user you created can use sudo.
 
 Unattended installs can preset every answer with environment variables, for
@@ -184,7 +185,7 @@ to start with the bar hidden), a terminal, a file manager, a launcher, a
 lock screen and fonts that cover emoji, Latin, CJK and symbols. There are
 no Hyprland plugins. The bar (`ags-hyprpanel-git`) is built from the AUR
 during the first install of the tiling desktop, which takes a few extra
-minutes.
+minutes. The login screen is ly, a TUI greeter on tty2 with a Tokyo Night colormix theme.
 
 Look, feel, apps and a generated machine layer (`~/.config/hypr/machine.lua`)
 are separate files. The machine layer is written from detected hardware and

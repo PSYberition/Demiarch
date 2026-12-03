@@ -144,24 +144,24 @@ cat > "$work/guest-check.sh" <<'GUEST'
 #!/bin/bash
 set +e
 sleep 20
-systemctl is-active sddm
+systemctl is-active ly@tty2
+systemctl is-enabled ly@tty2
+systemctl is-enabled getty@tty2 || true
 echo CHECK_GREETER_DONE
-cat > /tmp/autologin.conf <<'EOF'
-[Autologin]
-User=testuser
-Session=demiarch-hyprland.desktop
+echo testpass | sudo -S tee -a /etc/ly/config.ini >/dev/null <<'EOF'
+auto_login_user = testuser
+auto_login_session = demiarch-hyprland
 EOF
-echo testpass | sudo -S cp /tmp/autologin.conf /etc/sddm.conf.d/autologin.conf
-echo testpass | sudo -S systemctl restart sddm
+echo testpass | sudo -S systemctl restart ly@tty2
 sleep 40
-ps -eo user,args | grep -E 'sddm|Xorg|Hyprland|hyprland|demiarch-session|hyprpanel' | grep -v grep
+ps -eo user,args | grep -E 'ly-dm|ly@|Hyprland|hyprland|demiarch-session|hyprpanel' | grep -v grep
 echo HYPR_PROCS_DONE
 echo '--- session env ---'
 echo testpass | sudo -S cat /etc/demiarch/session.env
 echo '--- machine layer ---'
 sed -n '1,80p' /home/testuser/.config/hypr/machine.lua
-echo '--- sddm ---'
-echo testpass | sudo -S journalctl -b -u sddm --no-pager -n 80
+echo '--- ly ---'
+echo testpass | sudo -S journalctl -b -u ly@tty2 --no-pager -n 80
 echo '--- hyprland mentions ---'
 echo testpass | sudo -S journalctl -b --no-pager \
   | grep -i -E 'hyprland|demiarch-session|hyprpanel|error' | tail -n 80
