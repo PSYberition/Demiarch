@@ -154,7 +154,7 @@ EOF
 echo testpass | sudo -S cp /tmp/autologin.conf /etc/sddm.conf.d/autologin.conf
 echo testpass | sudo -S systemctl restart sddm
 sleep 40
-ps -eo user,args | grep -E 'sddm|Xorg|Hyprland|hyprland|demiarch-session' | grep -v grep
+ps -eo user,args | grep -E 'sddm|Xorg|Hyprland|hyprland|demiarch-session|hyprpanel' | grep -v grep
 echo HYPR_PROCS_DONE
 echo '--- session env ---'
 echo testpass | sudo -S cat /etc/demiarch/session.env
@@ -164,7 +164,7 @@ echo '--- sddm ---'
 echo testpass | sudo -S journalctl -b -u sddm --no-pager -n 80
 echo '--- hyprland mentions ---'
 echo testpass | sudo -S journalctl -b --no-pager \
-  | grep -i -E 'hyprland|demiarch-session|error' | tail -n 80
+  | grep -i -E 'hyprland|demiarch-session|hyprpanel|error' | tail -n 80
 echo CHECK_DONE
 poweroff
 GUEST

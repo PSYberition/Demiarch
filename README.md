@@ -178,9 +178,13 @@ nothing else has already asked for it. A virtual machine gets
 
 The only profile that exists today is **Native Hyprland**: tiled windows,
 workspaces and keyboard-driven control, in `core/desktops/native/`. It
-ships a bar with a one-line key hint (Super+F1 opens the full list), a
-terminal, a file manager, a launcher, a lock screen and fonts that cover
-emoji, Latin, CJK and symbols. There are no Hyprland plugins.
+ships HyprPanel, a Windows-like bar with a start menu, tray, quick settings
+and notifications (Super+B hides or shows it; create `~/.config/hypr/bar.hide`
+to start with the bar hidden), a terminal, a file manager, a launcher, a
+lock screen and fonts that cover emoji, Latin, CJK and symbols. There are
+no Hyprland plugins. The bar (`ags-hyprpanel-git`) is built from the AUR
+during the first install of the tiling desktop, which takes a few extra
+minutes.
 
 Look, feel, apps and a generated machine layer (`~/.config/hypr/machine.lua`)
 are separate files. The machine layer is written from detected hardware and
@@ -199,7 +203,7 @@ core/tests/run-install-plan-tests.sh
 core/tests/run-desktop-tests.sh
 core/tests/run-bootstrap-tests.sh
 shellcheck -x install.sh core/install.sh core/bin/demiarch core/lib/*.sh \
-  core/tools/* core/tests/*.sh
+  core/tools/* core/tests/*.sh core/desktops/native/*.sh
 ```
 
 The install plan and bootstrap tests check language names against

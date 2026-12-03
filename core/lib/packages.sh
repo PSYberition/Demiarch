@@ -66,6 +66,31 @@ missing_list() { local -a p; local out; read -ra p <<<"$1"; out=$(missing "${p[@
 # as_root COMMAND...: run a command as root, with sudo when needed.
 as_root() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 
+# as_config_user COMMAND...: run as the account that receives desktop config.
+# makepkg refuses to run as root, so AUR builds always go through this. When
+# this is already that account, the command runs as-is.
+as_config_user() {
+  if [[ $EUID -ne 0 ]]; then
+    "$@"
+    return
+  fi
+  local user home
+  user=$(config_user)
+  home=$(config_home "$user")
+  [[ -n $user && $user != root ]] || die "AUR packages are built as a normal user, not root; set DEMIARCH_USER"
+  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" "$@"
+}
+
+# aur_cache_dir: where AUR clones and builds live. As root, that is under the
+# config account's home, so the build is not owned by root.
+aur_cache_dir() {
+  if [[ $EUID -eq 0 ]]; then
+    printf '%s' "$(config_home)/.cache/demiarch/aur"
+  else
+    printf '%s' "$DEMIARCH_AUR_CACHE"
+  fi
+}
+
 # Answering questions for unattended runs. The two are separate on purpose:
 #   DEMIARCH_ASSUME_YES=1   yes to pacman for packages from the official repositories
 #   DEMIARCH_ASSUME_AUR=1   yes to building AUR packages, and to the pacman prompts of those builds
@@ -116,41 +141,71 @@ repo_install() {
 
 # ─────────────────────────────────────────────────────────────────────────────────────── AUR ──
 # Our own small AUR function: clone the package's git repository, build it with makepkg, install
-# it with pacman. Makepkg refuses to run as root, so this runs as the normal user. Dependencies
-# that live in the repositories are installed by makepkg itself; dependencies that live in the
-# AUR are built first, the same way.
+# it with pacman. Makepkg refuses to run as root, so the build always runs as the config
+# account. Dependencies that live in the repositories are installed first (by makepkg -s as a
+# normal user, or by pacman when this runs as root); dependencies that live in the AUR are
+# built first, the same way.
 
 # aur_deps DIR: the dependency names of a built-from-source package, version limits removed.
+# makepkg will not run as root, so this always runs as the config account.
 aur_deps() {
-  (cd "$1" && makepkg --printsrcinfo) \
+  # $1 is expanded by the inner bash, not this one.
+  # shellcheck disable=SC2016
+  as_config_user bash -c 'cd "$1" && makepkg --printsrcinfo' bash "$1" \
     | sed -n -E 's/^[[:space:]]*(depends|makedepends) = ([^<>=: ]+).*/\2/p' | sort -u
 }
 
 # aur_install PACKAGE [DEPTH]
+# When this runs as root (the first install inside the new system), repository
+# dependencies are installed here, the package is built as the new account, and
+# the finished package is installed with pacman. The account is not asked for a
+# sudo password.
 aur_install() {
-  local pkg=$1 depth=${2:-0} dir dep
-  local -a yes=(); [[ -n ${DEMIARCH_ASSUME_AUR:-} ]] && yes=(--noconfirm)
+  local pkg=$1 depth=${2:-0} dir dep cache
+  local -a yes=() need_repo=() built=()
+  [[ -n ${DEMIARCH_ASSUME_AUR:-} ]] && yes=(--noconfirm)
   [[ $pkg =~ ^[a-zA-Z0-9@._+-]+$ ]] || die "'$pkg' is not a valid package name"
   (( depth <= 5 )) || die "AUR dependencies of $pkg go more than 5 levels deep; stopping"
-  [[ $EUID -ne 0 ]] || die "AUR packages are built as a normal user, not root"
   { command -v makepkg && command -v git; } >/dev/null || die "makepkg and git are needed (install base-devel and git)"
 
-  dir=$DEMIARCH_AUR_CACHE/$pkg
-  mkdir -p "$DEMIARCH_AUR_CACHE"
-  if [[ -d $dir/.git ]]; then git -C "$dir" pull --ff-only --quiet
-  else git clone --quiet "https://aur.archlinux.org/$pkg.git" "$dir"; fi
+  cache=$(aur_cache_dir)
+  dir=$cache/$pkg
+  if [[ $EUID -eq 0 ]]; then
+    ensure_user_dir "$cache"
+  else
+    mkdir -p "$cache"
+  fi
+  if [[ -d $dir/.git ]]; then
+    as_config_user git -C "$dir" pull --ff-only --quiet
+  else
+    as_config_user git clone --quiet "https://aur.archlinux.org/$pkg.git" "$dir"
+  fi
   [[ -f $dir/PKGBUILD ]] || die "$pkg is not in the AUR (no PKGBUILD found)"
 
   # Anything we need that neither pacman nor an installed package provides must be in the AUR too.
   # shellcheck disable=SC2046
   for dep in $(missing $(aur_deps "$dir")); do
-    pacman -Si "$dep" >/dev/null 2>&1 && continue          # makepkg -s installs repo packages
+    if pacman -Si "$dep" >/dev/null 2>&1; then
+      need_repo+=("$dep")
+      continue
+    fi
     log "$pkg needs $dep from the AUR first"
     aur_install "$dep" $((depth + 1))
   done
 
   log "Building $pkg"
-  (cd "$dir" && makepkg -si --needed "${yes[@]}")
+  if [[ $EUID -eq 0 ]]; then
+    repo_install "${need_repo[@]}"
+    # $1 / $@ are expanded by the inner bash, not this one.
+    # shellcheck disable=SC2016
+    as_config_user bash -c 'cd "$1" && shift && makepkg --needed "$@"' bash "$dir" "${yes[@]}"
+    # shellcheck disable=SC2016
+    mapfile -t built < <(as_config_user bash -c 'cd "$1" && makepkg --packagelist' bash "$dir")
+    (( ${#built[@]} )) || die "makepkg built no package for $pkg"
+    as_root pacman -U --needed "${yes[@]}" -- "${built[@]}"
+  else
+    (cd "$dir" && makepkg -si --needed "${yes[@]}")
+  fi
 }
 
 # aur_warning PACKAGE...: say plainly what AUR packages are, and ask before going on.
@@ -158,7 +213,7 @@ aur_warning() {
   printf '\n%sAUR packages%s are built from build scripts written by other people. Arch does not\n' "$C_YELLOW$C_BOLD" "$C_RESET"
   printf 'review them. These would be built on this machine:\n\n'
   printf '  %s\n' "$@"
-  printf '\nThe build script for each is kept in %s if you want to read it.\n' "$DEMIARCH_AUR_CACHE"
+  printf '\nThe build script for each is kept in %s if you want to read it.\n' "$(aur_cache_dir)"
   if [[ -n ${DEMIARCH_ASSUME_AUR:-} ]]; then
     printf 'Building them without asking, because the AUR was answered yes in advance.\n'
     return 0

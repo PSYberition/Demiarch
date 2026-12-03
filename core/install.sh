@@ -522,7 +522,7 @@ echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
 if [[ $DEMIARCH_PROFILE == none ]]; then
   echo "  Desktop:        none, the base system only"
 else
-  echo "  Desktop:        tiling Hyprland"
+  echo "  Desktop:        tiling Hyprland, with HyprPanel (built from the AUR)"
 fi
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
 graphics ${HW_GPU_VENDORS:-none}"
@@ -589,8 +589,10 @@ $HW_NVIDIA_DRIVER"
     echo "  Desktop: none. The new system boots to a text login."
   else
     echo "  Desktop: native Hyprland, installed inside the new system"
-    echo "    demiarch install --profile native --yes"
+    echo "    demiarch install --profile native --yes --yes-aur"
     echo "    modules: $(desktop_profile_modules native)" | fold -s -w 92 | sed '2,$ s/^/    /'
+    echo "    The bar (HyprPanel, ags-hyprpanel-git) is built from the AUR; first install"
+    echo "    takes a few extra minutes to compile it and the libraries it needs."
     echo "    machine layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then
       echo "    A real install asks which desktop. This dry run assumes the tiling one."
@@ -804,12 +806,16 @@ arch-chroot /mnt passwd -l root >/dev/null
 # itself it still refuses.
 if [[ $DEMIARCH_PROFILE != none ]]; then
   log "Installing the desktop"
+  # --yes-aur is required here: HyprPanel comes from the AUR, makepkg will not
+  # run as root, and the new account has no passwordless sudo. packages.sh
+  # builds as that account and installs the finished package as root.
   arch-chroot /mnt env \
     DEMIARCH_USER="$DEMIARCH_USER" \
     DEMIARCH_KEYMAP="$DEMIARCH_KEYMAP" \
     DEMIARCH_PROFILE="$DEMIARCH_PROFILE" \
     DEMIARCH_ASSUME_YES=1 \
-    /usr/local/bin/demiarch install --profile "$DEMIARCH_PROFILE" --yes
+    DEMIARCH_ASSUME_AUR=1 \
+    /usr/local/bin/demiarch install --profile "$DEMIARCH_PROFILE" --yes --yes-aur
 fi
 
 # ────────────────────────────────────────────────────────────────────────────────────── done ──

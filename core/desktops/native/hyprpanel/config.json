@@ -1,0 +1,20 @@
+{
+  "theme.bar.location": "bottom",
+  "theme.bar.background": "#1a1b26",
+  "theme.bar.margin_top": "0em",
+  "theme.bar.margin_bottom": "0em",
+  "theme.bar.margin_sides": "0.5em",
+  "theme.font.name": "JetBrainsMono Nerd Font",
+  "theme.font.label": "JetBrainsMono Nerd Font",
+  "theme.font.size": "1.1rem",
+  "terminal": "kitty",
+  "wallpaper.enable": false,
+  "bar.autoHide": "never",
+  "bar.layouts": {
+    "*": {
+      "left": ["dashboard", "workspaces", "windowtitle"],
+      "middle": ["media"],
+      "right": ["volume", "network", "bluetooth", "battery", "systray", "clock", "notifications"]
+    }
+  }
+}

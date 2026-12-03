@@ -103,6 +103,27 @@ names_dispatch() {
   [[ -f $repo/packages/steam.conf && ! -f $repo/packages/vim.conf ]]
 }
 
+# HyprPanel replaced Waybar and mako: the profile, key bind, startup and default config agree.
+hyprpanel_replaces_waybar() {
+  local modules
+  modules=$(desktop_profile_modules native)
+  [[ $modules == *hyprpanel* && $modules != *waybar* && $modules != *mako* ]] || return 1
+  [[ -f $repo/packages/hyprpanel.conf && ! -f $repo/packages/waybar.conf && ! -f $repo/packages/mako.conf ]] || return 1
+  [[ $(module_get hyprpanel aur) == ags-hyprpanel-git ]] || return 1
+  [[ $(module_get hyprpanel setup) == desktop_hyprpanel_config ]] || return 1
+  [[ -x $repo/desktops/native/bar.sh ]] || return 1
+  python3 -m json.tool "$repo/desktops/native/hyprpanel/config.json" >/dev/null || return 1
+  grep -q 'theme.bar.location' "$repo/desktops/native/hyprpanel/config.json" || return 1
+  grep -q 'bar.sh start' "$repo/desktops/native/apps.lua" || return 1
+  grep -q 'bar.sh toggle' "$repo/desktops/native/feel.lua" || return 1
+  grep -q 'SUPER + B' "$repo/desktops/native/feel.lua" || grep -q 'mainMod .. " + B"' "$repo/desktops/native/feel.lua" || return 1
+  grep -q 'Super + B' "$repo/desktops/native/cheatsheet.txt" || return 1
+  ! grep -q 'hl.exec_cmd("waybar")' "$repo/desktops/native/apps.lua" || return 1
+  ! grep -q 'hl.exec_cmd("mako")' "$repo/desktops/native/apps.lua" || return 1
+  ! grep -Rqs 'waybar' "$repo/desktops/native" || return 1
+  desktop_profile_files native | grep -qw bar.sh
+}
+
 check "module files have a title and a description" module_files_ok
 check "steam.conf asks for multilib and detected 32-bit graphics" steam_file_ok
 check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
@@ -112,6 +133,7 @@ check "nvidia machine layer has the graphics environment and both monitors" mach
 check "a virtual machine gets software rendering and no nvidia environment" machine_virtual
 check "a laptop machine layer uses the keymap and reverses touchpad scrolling" machine_laptop_touchpad
 check "vim is not a module, so install would fall back to pacman" names_dispatch
+check "the native profile uses toggleable HyprPanel instead of Waybar and mako" hyprpanel_replaces_waybar
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 (( failed == 0 ))

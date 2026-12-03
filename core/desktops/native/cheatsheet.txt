@@ -14,8 +14,10 @@ The Windows key is called Super here. Hold it, then tap the other key.
                      move the current window to that workspace
   Super + L          lock the screen
   Super + M          log out, back to the login screen
+  Super + B          hide or show the bar
   Super + F1         show this list
   Print              take a screenshot (drag to choose the area)
 
-The green text on the bar at the top of the screen says the same thing.
+The bar along the bottom of the screen has a start menu, the tray and the clock.
+Create ~/.config/hypr/bar.hide if you want the bar hidden when you log in.
 Type a name in the application list and press Enter.

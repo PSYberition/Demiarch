@@ -302,6 +302,33 @@ DesktopNames=Hyprland
 EOF
 }
 
+# desktop_hyprpanel_config: copy the default HyprPanel config if the account
+# does not already have one. HyprPanel writes this file from its settings
+# window, so it is a copy, not a symlink, and a later install leaves edits alone.
+desktop_hyprpanel_config() {
+  local home dest src user group
+  home=$(config_home)
+  dest=$home/.config/hyprpanel/config.json
+  src=$DEMIARCH_ROOT/desktops/native/hyprpanel/config.json
+  [[ -f $src ]] || die "missing the default HyprPanel config: $src"
+  if [[ -e $dest ]]; then
+    printf 'HyprPanel config already exists, leaving %s\n' "$dest"
+    return 0
+  fi
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf 'would write the HyprPanel config to %s\n' "$dest"
+    return 0
+  fi
+  ensure_user_dir "$home/.config/hyprpanel"
+  install -m 644 "$src" "$dest"
+  if [[ $EUID -eq 0 ]]; then
+    user=$(config_user)
+    group=$(id -gn "$user")
+    chown "$user:$group" "$dest"
+  fi
+  printf 'wrote the HyprPanel config to %s\n' "$dest"
+}
+
 # desktop_install_native: what the hyprland module runs after its packages are in place.
 desktop_install_native() {
   local profile=${DEMIARCH_PROFILE:-native}

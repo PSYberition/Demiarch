@@ -13,13 +13,13 @@ hl.on("hyprland.start", function ()
   -- Sound. The sockets are also enabled for the account; starting them here covers the
   -- first login, before that enablement has been picked up.
   hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
-  hl.exec_cmd("mako")
-  hl.exec_cmd("waybar")
+  -- HyprPanel is the bar and the notification daemon. Super+B hides or shows it.
+  -- nm-applet and blueman-applet stay installed but are not started; HyprPanel
+  -- already has network and Bluetooth menus, and a second tray icon is just noise.
+  hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
   hl.exec_cmd("hypridle")
   hl.exec_cmd("hyprpolkitagent")
-  hl.exec_cmd("nm-applet")
-  hl.exec_cmd("blueman-applet")
-  hl.exec_cmd([[sh -c 'sleep 1; notify-send Demiarch "Super+R opens apps. Super+F1 shows the keys."']])
+  hl.exec_cmd([[sh -c 'sleep 1; notify-send Demiarch "Super+R opens apps. Super+B hides the bar. Super+F1 shows the keys."']])
 end)
 
 hl.window_rule({
