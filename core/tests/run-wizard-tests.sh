@@ -225,10 +225,45 @@ unknown_option_still_fails() {
       && grep -qF 'pacstrap output goes to the log' "$work/install.log"
   }
 
-  # A failure: a friendly page, the message, and what was (not) changed.
+  # The scrubber strips passwords, passphrase flags, tokens, and in-memory secrets.
+  scrubber_strips_secrets() {
+    local in=$work/raw.log out=$work/scrubbed.log
+    DEMIARCH_PASSWORD='s3cretPASS'
+    WIZ_PASSWORD='s3cretPASS'
+    WIZ_WIFI_PASSPHRASE='wifi-secret-99'
+    printf '%s\n' \
+      'DEMIARCH_PASSWORD=s3cretPASS' \
+      'iwctl --passphrase wifi-secret-99 station wlan0 connect Home' \
+      'iwctl --passphrase "wifi-secret-99" station wlan0 connect Home' \
+      'passphrase=wifi-secret-99' \
+      'token=abc123xyz' \
+      'Authorization: Bearer abc123xyz' \
+      'echo alex:s3cretPASS' \
+      'normal log line about packages' \
+      'the account password is s3cretPASS' \
+      > "$in"
+    wiz_scrub_log "$in" "$out" 1 0 || return 1
+    unset DEMIARCH_PASSWORD WIZ_PASSWORD WIZ_WIFI_PASSPHRASE
+    grep -q 'Version:' "$out" && grep -q 'Exit code: 1' "$out" \
+      && grep -q 'Drives changed: no' "$out" \
+      && grep -q 'DEMIARCH_PASSWORD=\*\*\*' "$out" \
+      && grep -q -- '--passphrase \*\*\*' "$out" \
+      && grep -q 'passphrase=\*\*\*' "$out" \
+      && grep -q 'Authorization: \*\*\*' "$out" \
+      && grep -q 'echo alex:\*\*\*' "$out" \
+      && grep -q 'normal log line about packages' "$out" \
+      && grep -q 'the account password is \*\*\*' "$out" \
+      && ! grep -q 's3cretPASS' "$out" \
+      && ! grep -q 'wifi-secret-99' "$out" \
+      && ! grep -q 'abc123xyz' "$out"
+  }
+
+  # A failure: a friendly page, both send/don't-send choices, and what was (not) changed.
+  # "Don't send" leaves without uploading and keeps the local log.
   failure_page_is_friendly() {
     local out=$work/fail.raw
-    : > "$out"; printf '\n' > "$work/fail.keys"
+    printf 'log stays here\n' > "$work/install.log"
+    : > "$out"; printf 'j\n' > "$work/fail.keys"
     ( DEMIARCH_TUI_IN=$work/fail.keys DEMIARCH_TUI_OUT=$out TERM=xterm WIZ_LOG=$work/install.log
       wiz_init
       wiz_failed 1 0 'libastal is not in the AUR'
@@ -236,7 +271,47 @@ unknown_option_still_fails() {
     local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
     grep -qF 'Something went wrong' <<< "$text" && grep -qF 'libastal is not in the AUR' <<< "$text" \
       && grep -qF 'Nothing on your drives was changed.' <<< "$text" \
-      && grep -qF 'Full details: ' "$work/fail.err"
+      && grep -qF 'Send scrubbed error log' <<< "$text" \
+      && grep -qF "Don't send, leave the installer" <<< "$text" \
+      && grep -qF 'Passwords and Wi-Fi passphrases are stripped first.' <<< "$text" \
+      && grep -qF 'Full details: ' "$work/fail.err" \
+      && ! grep -qF 'Uploaded error log:' "$work/fail.err" \
+      && [[ $(cat "$work/install.log") == 'log stays here' ]]
+  }
+
+  # "Send" uses the (mocked) uploader and prints the short link after leaving.
+  failure_send_prints_the_url() {
+    local out=$work/send.raw
+    printf 'pacstrap failed\n' > "$work/install.log"
+    : > "$out"; printf '\n\n' > "$work/send.keys"
+    ( DEMIARCH_TUI_IN=$work/send.keys DEMIARCH_TUI_OUT=$out TERM=xterm WIZ_LOG=$work/install.log
+      wiz_test_upload() { printf '"https://dpaste.org/TestLog"\n'; }
+      wiz_init
+      wiz_failed 1 0 'pacstrap failed'
+    ) > /dev/null 2> "$work/send.err" || return 1
+    local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
+    grep -qF 'Send scrubbed error log' <<< "$text" \
+      && grep -qF 'Error log sent' <<< "$text" \
+      && grep -qF 'https://dpaste.org/TestLog' <<< "$text" \
+      && grep -qF 'Uploaded error log: https://dpaste.org/TestLog' "$work/send.err"
+  }
+
+  # If the upload fails (offline, or the host is down) the log stays local.
+  failure_send_offline_keeps_the_log() {
+    local out=$work/off.raw
+    printf 'log stays here\n' > "$work/install.log"
+    : > "$out"; printf '\n\n' > "$work/off.keys"
+    ( DEMIARCH_TUI_IN=$work/off.keys DEMIARCH_TUI_OUT=$out TERM=xterm WIZ_LOG=$work/install.log
+      wiz_test_upload() { return 1; }
+      wiz_init
+      wiz_failed 1 1 'the download was interrupted'
+    ) > /dev/null 2> "$work/off.err" || return 1
+    local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
+    grep -qF "Couldn't reach the upload server" <<< "$text" \
+      && grep -qF "$work/install.log" <<< "$text" \
+      && grep -qF 'The install stopped partway' <<< "$text" \
+      && ! grep -qF 'Uploaded error log:' "$work/off.err" \
+      && [[ $(cat "$work/install.log") == 'log stays here' ]]
   }
 
   check "the iwctl network list is turned into names, security and signal" parses_iwctl_networks
@@ -244,7 +319,10 @@ unknown_option_still_fails() {
   check "the installer's log lines map to friendly stages" stages_follow_the_installer_log
   check "the Wi-Fi picker lists networks and joins one with its password" wifi_picker_joins_a_network
   check "the progress page follows the log and keeps full details in the log" progress_page_follows_log_lines
+  check "the log scrubber strips passwords and in-memory secrets" scrubber_strips_secrets
   check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
+  check "sending the error log prints the short link on the way out" failure_send_prints_the_url
+  check "a failed upload keeps the log and explains it stayed local" failure_send_offline_keeps_the_log
   printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
 )
 read -r passed failed < "$work/library-counts"

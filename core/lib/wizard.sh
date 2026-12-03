@@ -2,7 +2,8 @@
 # shellcheck disable=SC2034  # WIZ_* results are read by install.sh
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 # Demiarch guided installer screens. Plain bash and ANSI codes: the stock Arch ISO has no
-# dialog, whiptail, jq or Python, and nothing here needs the network.
+# dialog, whiptail, jq or Python. The questions themselves need no network. If an install
+# fails, an optional page can upload a scrubbed copy of the log.
 #
 #   source "$DEMIARCH_ROOT/lib/wizard.sh"
 #
@@ -17,6 +18,8 @@
 #                      Esc, since a real Esc is told apart from an arrow key by timing.
 #   DEMIARCH_TUI_OUT   draw into this file instead of /dev/tty
 #   DEMIARCH_TUI_ROWS, DEMIARCH_TUI_COLS   screen size when drawing into a file
+#   DEMIARCH_LOG_UPLOAD_URL   paste endpoint for the optional error-log upload (tests,
+#                      or a private server). The default is https://dpaste.org/api/
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 
 WIZ_ACTIVE=0          # 1 while the full-screen pages own the terminal
@@ -27,6 +30,8 @@ WIZ_CURRENT_STEP=Welcome
 WIZ_ERROR_TEXT=''
 WIZ_TICKER_PID=''
 WIZ_STATE_FILE=''
+WIZ_WIFI_PASSPHRASE=''   # remembered only so a failed install can scrub it from the log
+WIZ_UPLOAD_URL=''
 
 # ───────────────────────────────────────────────────────────────────────────────── terminal ──
 # wiz_available: true when a person can be shown full-screen pages.
@@ -350,6 +355,7 @@ wiz_wifi() {
       wiz_input Wi-Fi "Password for $name" "Type the Wi-Fi password. It is hidden as you type." \
         "Wi-Fi password" '' 1 '' || continue
       passphrase=$WIZ_VALUE
+      WIZ_WIFI_PASSPHRASE=$passphrase
     fi
     wiz_page_start Wi-Fi "Connecting to $name" "This takes a few seconds."
     wiz_page_end "Please wait"
@@ -777,9 +783,128 @@ wiz_done() {
   if [[ $WIZ_CHOICE == 0 ]]; then systemctl reboot || reboot; fi
 }
 
-# wiz_failed EXIT_CODE CHANGED MESSAGE: the friendly error page, then the same on the normal screen.
+# wiz_version: the toolbox version, for the uploaded log header.
+wiz_version() {
+  if declare -F demiarch_version >/dev/null 2>&1; then
+    demiarch_version
+    return
+  fi
+  local root=${DEMIARCH_ROOT:-}
+  if [[ -n $root && -r $root/VERSION ]]; then tr -d '\n' < "$root/VERSION"
+  else printf '%s' unknown
+  fi
+}
+
+# wiz_scrub_log INFILE OUTFILE EXIT_CODE CHANGED: write a shareable copy of the log.
+# Strips passwords, Wi-Fi passphrases, tokens, and any secrets still in the shell.
+wiz_scrub_log() {
+  local src=$1 dest=$2 code=${3:-} changed=${4:-} line secret
+  local drives=no
+  [[ $changed == 1 ]] && drives=yes
+  {
+    printf '%s\n' \
+      "Demiarch error log" \
+      "Version: $(wiz_version)" \
+      "Date: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" \
+      "Exit code: $code" \
+      "Drives changed: $drives" \
+      ""
+    if [[ -r $src ]]; then
+      while IFS= read -r line || [[ -n $line ]]; do
+        # Pattern redactions first, then any secret still held in the shell.
+        line=$(printf '%s\n' "$line" | sed -E \
+          -e 's/DEMIARCH_PASSWORD=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)/DEMIARCH_PASSWORD=***/g' \
+          -e 's/--passphrase(=|[[:space:]]+)("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)/--passphrase ***/g' \
+          -e 's/passphrase=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)/passphrase=***/g' \
+          -e 's/[Aa]uthorization:[[:space:]]*[^[:space:]].*/Authorization: ***/g' \
+          -e 's/[Bb]earer[[:space:]]+[^[:space:]]+/Bearer ***/g' \
+          -e 's/(^|[[:space:][:punct:]])([Aa]ccess_[Tt]oken|[Aa]pi_[Tt]oken|[Aa]uth_[Tt]oken|[Tt]oken)=("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)/\1\2=***/g' \
+          -e 's/(echo[[:space:]]+[[:alnum:]_-]+:)[^[:space:]]+/\1***/g' \
+          -e 's/(printf[[:space:]]+((%s:%s\\n)|('\''[^'\'']*'\'')|("[^"]*"))[[:space:]]+[^[:space:]]+[[:space:]]+)[^[:space:]]+/\1***/g')
+        for secret in "${DEMIARCH_PASSWORD:-}" "${WIZ_PASSWORD:-}" \
+                      "${WIZ_WIFI_PASSPHRASE:-}" "${passphrase:-}"; do
+          [[ -n $secret ]] && line=${line//"$secret"/'***'}
+        done
+        printf '%s\n' "$line"
+      done < "$src"
+    else
+      printf '%s\n' "(no log file)"
+    fi
+  } > "$dest"
+}
+
+# wiz_extract_url TEXT: the first http(s) URL in a paste-host response, or fail.
+wiz_extract_url() {
+  local url
+  url=$(printf '%s\n' "$1" | tr -d '\r"' \
+    | grep -Eo 'https?://[[:alnum:].~:/?#@!$&()*+,;=_-]+' | head -1) || return 1
+  url=${url%"${url##*[![:space:]]}"}
+  [[ $url == http://* || $url == https://* ]] || return 1
+  printf '%s\n' "$url"
+}
+
+# wiz_upload_send URL FILE: POST the file and print the server's body.
+# Tests may define wiz_test_upload to stub this (no network).
+# Known hosts use the API they actually accept; others get a raw POST body
+# (paste.rs style). Override the URL with DEMIARCH_LOG_UPLOAD_URL.
+wiz_upload_send() {
+  local url=$1 file=$2
+  if declare -F wiz_test_upload >/dev/null 2>&1; then
+    wiz_test_upload "$url" "$file"
+    return
+  fi
+  case $url in
+    *dpaste.org*|*dpaste.com*|*/api|*/api/)
+      curl -fsS --max-time 15 --connect-timeout 8 \
+        -F "content=<$file" -F "syntax=text" "$url" ;;
+    *0x0.st*)
+      curl -fsS --max-time 15 --connect-timeout 8 -F "file=@$file" "$url" ;;
+    *)
+      curl -fsS --max-time 15 --connect-timeout 8 --data-binary @"$file" "$url" ;;
+  esac
+}
+
+# wiz_upload_log FILE: upload a already-scrubbed log. Sets WIZ_UPLOAD_URL.
+wiz_upload_log() {
+  local file=$1 body
+  local url=${DEMIARCH_LOG_UPLOAD_URL:-https://dpaste.org/api/}
+  body=$(wiz_upload_send "$url" "$file") || return 1
+  WIZ_UPLOAD_URL=$(wiz_extract_url "$body") || return 1
+}
+
+# wiz_offer_upload EXIT_CODE CHANGED: send a scrubbed log, or say it stayed local.
+wiz_offer_upload() {
+  local code=$1 changed=$2 scrubbed
+  WIZ_UPLOAD_URL=''
+  wiz_page_start Install "Sending the error log" \
+    "Passwords and Wi-Fi passphrases are stripped first. This only takes a moment."
+  wiz_page_end "Please wait"
+  scrubbed=$(mktemp /tmp/demiarch-error.XXXXXX)
+  chmod 600 "$scrubbed"
+  wiz_scrub_log "${WIZ_LOG:-}" "$scrubbed" "$code" "$changed"
+  if wiz_upload_log "$scrubbed"; then
+    rm -f "$scrubbed"
+    wiz_message Install "Error log sent" \
+"Share this short link:
+
+$WIZ_UPLOAD_URL
+
+The same details are still saved in $WIZ_LOG." "Leave the installer" || true
+  else
+    rm -f "$scrubbed"
+    WIZ_UPLOAD_URL=''
+    wiz_message Install "Couldn't send the error log" \
+      "Couldn't reach the upload server — your log is still saved at $WIZ_LOG" \
+      "Leave the installer" || true
+  fi
+}
+
+# wiz_failed EXIT_CODE CHANGED MESSAGE: the friendly error page, then the same on the
+# normal screen. Offers to upload a scrubbed log (a short link to share), or to leave
+# and keep the log only on this computer.
 wiz_failed() {
   local code=$1 changed=$2 message=$3 tail_lines what
+  WIZ_UPLOAD_URL=''
   [[ -n $WIZ_TICKER_PID ]] && { kill "$WIZ_TICKER_PID" 2>/dev/null || true; WIZ_TICKER_PID=''; }
   if [[ -r $WIZ_LOG ]]; then
     tail_lines=$(tail -n 40 "$WIZ_LOG" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -v '^[[:space:]]*$' | tail -n 6 \
@@ -792,13 +917,19 @@ wiz_failed() {
   fi
   [[ -n $message ]] || message="Something unexpected went wrong (exit code $code)."
   WIZ_CURRENT_STEP=Install
-  wiz_message Install "Something went wrong" \
+  if wiz_menu Install "Something went wrong" \
 "$message
 
 $what
 
-The full details are in $WIZ_LOG" "Leave the installer" || true
+If you send the error log, passwords and Wi-Fi passphrases are stripped first, and you get a short link to share. The log stays in $WIZ_LOG either way." 0 \
+    "Send scrubbed error log|Passwords and Wi-Fi passphrases are stripped first." \
+    "Don't send, leave the installer|Nothing is uploaded. The log stays on this computer."
+  then
+    [[ $WIZ_CHOICE == 0 ]] && wiz_offer_upload "$code" "$changed"
+  fi
   wiz_leave
   printf '\nSomething went wrong: %s\n%s\nFull details: %s\n' "$message" "$what" "$WIZ_LOG" >&2
+  [[ -n ${WIZ_UPLOAD_URL:-} ]] && printf 'Uploaded error log: %s\n' "$WIZ_UPLOAD_URL" >&2
   [[ -z ${tail_lines:-} ]] || printf '\nThe last lines of the log:\n%s\n' "$tail_lines" >&2
 }
