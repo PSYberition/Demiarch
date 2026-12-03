@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Checks the guided installer pages (core/lib/wizard.sh) without a terminal. Keys come from a
+# file (DEMIARCH_TUI_IN, where the byte 0x1d is Esc) and the pages are drawn into another
+# (DEMIARCH_TUI_OUT), then read back as text. The installer runs as a dry run on the saved
+# kvm-virtual-machine fixture, so no disk is touched.
+#
+#   core/tests/run-wizard-tests.sh
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# shellcheck disable=SC2329
+set -euo pipefail
+unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DISKS DEMIARCH_HOSTNAME DEMIARCH_USER \
+  DEMIARCH_PASSWORD DEMIARCH_TIMEZONE DEMIARCH_LOCALE DEMIARCH_KEYMAP DEMIARCH_PROFILE \
+  DEMIARCH_LAYOUT DEMIARCH_YES DEMIARCH_PLAIN DEMIARCH_DRY_RUN
+
+tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+installer=$tests_directory/../install.sh
+fixture=$tests_directory/fixtures/kvm-virtual-machine
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+check() {
+  local name=$1; shift
+  if "$@"; then echo "ok   $name"; passed=$(( passed + 1 ))
+  else echo "FAIL $name"; failed=$(( failed + 1 )); fi
+}
+
+ESC=$'\x1d' ENTER=$'\n'
+
+# run_wizard KEYS: run the dry run with these keys. Pages go to $work/screens.txt (plain text,
+# one page after the other), everything else the installer printed to $work/stdout.txt.
+run_wizard() {
+  printf '%s' "$1" > "$work/keys"
+  : > "$work/raw"
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw" \
+    DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm TERM=xterm \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$work/raw" > "$work/screens.txt"
+  return 0
+}
+# Welcome, drive, time zone (best guess), keyboard, language, computer name (default), user.
+HAPPY="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
+# Desktop (tiling), review (looks good), then "Show me the plan".
+HAPPY+="$ENTER$ENTER"'j'"$ENTER"
+screen_has() { grep -qF -- "$1" "$work/screens.txt"; }
+out_has()    { grep -qF -- "$1" "$work/stdout.txt"; }
+
+happy_path_reaches_the_plan() {
+  run_wizard "$HAPPY"
+  (( status == 0 )) && out_has 'Dry run: nothing was changed' && out_has 'Your account:   alex' \
+    && out_has 'Computer name:  demiarch'
+}
+pages_are_plain_english() {
+  screen_has 'Welcome to Demiarch' && screen_has 'Nothing is erased or changed until the very last step' \
+    && screen_has 'Which drive should Demiarch use?' && screen_has 'What is your time zone?' \
+    && screen_has 'Which keyboard do you use?' && screen_has 'Create your account' \
+    && screen_has 'Does this look right?' && screen_has 'Practice run: nothing will be erased'
+}
+key_hints_and_steps_are_shown() {
+  screen_has '↑/↓ Move • Enter Select • Esc Back' && screen_has 'Welcome ›' && screen_has '● Drive' \
+    && screen_has '✔ Welcome' && screen_has '○ Review'
+}
+drive_page_is_human_readable() {
+  screen_has '43GB  Unnamed drive  (virtual disk)' && screen_has '/dev/vda'
+}
+nothing_is_erased_before_the_end() {
+  # The erase warning only appears on the confirmation page, after the review page.
+  [[ $(grep -n 'Practice run' "$work/screens.txt" | head -1 | cut -d: -f1) -gt \
+     $(grep -n 'Does this look right' "$work/screens.txt" | head -1 | cut -d: -f1) ]]
+}
+no_screen_codes_leak_into_the_output() { ! grep -qP '\x1b\[(\?|H|J|2J)' "$work/stdout.txt"; }
+
+esc_goes_back() {
+  # Start, drive, then Esc at the time zone page returns to the drive page.
+  run_wizard "$ENTER$ENTER$ESC$ESC$ESC"
+  [[ $(grep -c 'Which drive should Demiarch use?' "$work/screens.txt") -ge 2 ]]
+}
+bad_username_is_explained() {
+  run_wizard "$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}Alex${ENTER}"
+  screen_has 'use only lowercase letters, numbers and dashes, starting with a letter'
+}
+root_is_refused() {
+  run_wizard "$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}root${ENTER}"
+  screen_has 'pick a name for yourself, not root'
+}
+review_can_change_an_answer() {
+  # At the review page choose "Change the computer name or account", type new names, and
+  # land back on the review page, which shows them.
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}$ENTER"   # ... desktop
+  keys+="jjjj$ENTER"                                       # review: change the computer name
+  keys+="my-pc${ENTER}jan${ENTER}"                         # new name, new user
+  keys+="$ENTER"'j'"$ENTER"                                 # review ok, show the plan
+  run_wizard "$keys"
+  (( status == 0 )) && out_has 'Computer name:  my-pc' && out_has 'Your account:   jan'
+}
+quitting_changes_nothing() {
+  # Welcome: Quit. It asks first; "Yes, quit" ends cleanly.
+  run_wizard "j${ENTER}j${ENTER}"
+  (( status == 0 )) && out_has 'Nothing on your drives was changed'
+}
+input_ending_stops_cleanly() {
+  run_wizard "$ENTER"
+  (( status == 1 )) && out_has 'the keyboard input ended'
+}
+
+# ── plain installer still works ──
+plain_flag_skips_the_pages() {
+  status=0
+  env DEMIARCH_TUI_IN="$work/keys" DEMIARCH_TUI_OUT="$work/raw2" DEMIARCH_SYSROOT="$fixture/root" \
+    DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=h DEMIARCH_USER=u \
+    DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us \
+    bash "$installer" --dry-run --plain < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 )) && out_has 'Welcome to Demiarch.' && [[ ! -s $work/raw2 ]]
+}
+no_terminal_uses_the_plain_questions() {
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 )) && out_has 'Welcome to Demiarch.' && out_has 'Dry run: nothing was changed'
+}
+presets_skip_the_pages() {
+  status=0
+  : > "$work/raw3"
+  env DEMIARCH_TUI_IN=/dev/null DEMIARCH_TUI_OUT="$work/raw3" DEMIARCH_SYSROOT="$fixture/root" \
+    DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda DEMIARCH_HOSTNAME=h DEMIARCH_USER=u \
+    DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=none \
+    bash "$installer" --dry-run < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 )) && [[ ! -s $work/raw3 ]] && out_has 'Desktop: none'
+}
+yes_flag_is_accepted() {
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us bash "$installer" --dry-run --yes < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 ))
+}
+help_lists_the_options() {
+  bash "$installer" --help > "$work/stdout.txt" 2>&1
+  out_has '--plain' && out_has '--no-tui' && out_has '--yes' && out_has '--dry-run' \
+    && out_has '/tmp/demiarch-install.log'
+}
+unknown_option_still_fails() {
+  status=0; bash "$installer" --nonsense > "$work/stdout.txt" 2>&1 || status=$?
+  (( status != 0 )) && out_has 'unknown option'
+}
+
+# ── pieces of the library ──
+(
+  # shellcheck disable=SC2329  # the checks below call these
+  DEMIARCH_ROOT=$tests_directory/..
+  # shellcheck source=core/lib/wizard.sh
+  source "$DEMIARCH_ROOT/lib/wizard.sh"
+
+  parses_iwctl_networks() {
+    local rows
+    rows=$(wiz_parse_networks < "$tests_directory/fixtures/iwctl-get-networks.txt")
+    [[ $(wc -l <<< "$rows") -eq 3 ]] \
+      && grep -qP '^Home Wi-Fi 5G\tpsk\t\*\*\*\*$' <<< "$rows" \
+      && grep -qP '^CoffeeShop\topen\t\*\*__$' <<< "$rows" \
+      && grep -qP "^Neighbour's net\tpsk\t\*___$" <<< "$rows"
+  }
+  signal_words() {
+    [[ $(wiz_signal_words '****') == 'strong signal' && $(wiz_signal_words '**__') == 'good signal' \
+      && $(wiz_signal_words '*___') == 'weak signal' ]]
+  }
+  stages_follow_the_installer_log() {
+    [[ $(wiz_stage_of 'Erasing and partitioning') == drive && $(wiz_stage_of Formatting) == drive \
+      && $(wiz_stage_of 'Installing the base system') == base \
+      && $(wiz_stage_of 'Installing the Limine bootloader') == boot \
+      && $(wiz_stage_of 'Setting your password') == account \
+      && $(wiz_stage_of 'Installing the desktop') == desktop \
+      && $(wiz_stage_of Unmounting) == finish && -z $(wiz_stage_of 'Here is what will happen') ]]
+  }
+
+  # The Wi-Fi picker, with a stand-in iwctl and a network that works once the password is in.
+  wifi_picker_joins_a_network() {
+    local out=$work/wifi.raw
+    : > "$out"
+    printf '%s' "${ENTER}secret${ENTER}" > "$work/wifi.keys"
+    (
+      DEMIARCH_TUI_IN=$work/wifi.keys DEMIARCH_TUI_OUT=$out TERM=xterm
+      HW_WIFI_INTERFACES=wlan0
+      sleep() { :; }
+      iwctl() {
+        case $* in
+          *get-networks*) cat "$tests_directory/fixtures/iwctl-get-networks.txt" ;;
+          *--passphrase*) printf '%s\n' "$*" > "$work/iwctl.call"; : > "$work/online" ;;
+        esac
+      }
+      have_internet() { [[ -f $work/online ]]; }
+      wiz_init
+      wiz_wifi
+      wiz_leave
+    ) >/dev/null 2>&1 || return 1
+    grep -q 'passphrase secret station wlan0 connect Home Wi-Fi 5G' "$work/iwctl.call" \
+      && sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" | grep -q 'Pick your Wi-Fi network' \
+      && sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" | grep -q 'Password needed, strong signal' \
+      && sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out" | grep -q 'No password, good signal'
+  }
+
+  # The progress page, driven by the installer's own log lines.
+  progress_page_follows_log_lines() {
+    local out=$work/progress.raw
+    : > "$out"
+    (
+      DEMIARCH_TUI_IN=/dev/null DEMIARCH_TUI_OUT=$out TERM=xterm
+      DEMIARCH_INSTALL_LOG=$work/install.log
+      WIZ_LOG=$work/install.log DEMIARCH_PROFILE=native
+      wiz_init
+      wiz_install_begin
+      wiz_stage_set 'Erasing and partitioning'
+      echo "pacstrap output goes to the log" 
+      wiz_stage_set 'Installing the base system'
+      wiz_stage_set 'Installing the desktop'
+      wiz_leave
+    ) >/dev/null 2>&1 || return 1
+    local text
+    text=$(sed -E 's/\x1b\[H/\n=====PAGE=====\n/g; s/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
+    grep -qF 'Installing Demiarch' <<< "$text" && grep -qF 'Preparing your drive' <<< "$text" \
+      && grep -qF 'Installing your desktop' <<< "$text" && grep -qF '71%' <<< "$text" \
+      && grep -qF 'Full details are saved in' <<< "$text" \
+      && grep -qF 'pacstrap output goes to the log' "$work/install.log"
+  }
+
+  # A failure: a friendly page, the message, and what was (not) changed.
+  failure_page_is_friendly() {
+    local out=$work/fail.raw
+    : > "$out"; printf '\n' > "$work/fail.keys"
+    ( DEMIARCH_TUI_IN=$work/fail.keys DEMIARCH_TUI_OUT=$out TERM=xterm WIZ_LOG=$work/install.log
+      wiz_init
+      wiz_failed 1 0 'libastal is not in the AUR'
+    ) > /dev/null 2> "$work/fail.err" || return 1
+    local text; text=$(sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$out")
+    grep -qF 'Something went wrong' <<< "$text" && grep -qF 'libastal is not in the AUR' <<< "$text" \
+      && grep -qF 'Nothing on your drives was changed.' <<< "$text" \
+      && grep -qF 'Full details: ' "$work/fail.err"
+  }
+
+  check "the iwctl network list is turned into names, security and signal" parses_iwctl_networks
+  check "signal stars become plain words" signal_words
+  check "the installer's log lines map to friendly stages" stages_follow_the_installer_log
+  check "the Wi-Fi picker lists networks and joins one with its password" wifi_picker_joins_a_network
+  check "the progress page follows the log and keeps full details in the log" progress_page_follows_log_lines
+  check "a failure shows a friendly page and says whether drives changed" failure_page_is_friendly
+  printf '%s %s\n' "$passed" "$failed" > "$work/library-counts"
+)
+read -r passed failed < "$work/library-counts"
+
+check "the whole guided flow reaches the dry-run plan" happy_path_reaches_the_plan
+check "the pages use plain English and explain nothing is erased yet" pages_are_plain_english
+check "key hints and the step bar are on screen" key_hints_and_steps_are_shown
+check "the drive page shows size, model and device in words" drive_page_is_human_readable
+check "the erase confirmation comes after the review page" nothing_is_erased_before_the_end
+check "no screen codes leak into the installer's own output" no_screen_codes_leak_into_the_output
+check "Esc goes back a page" esc_goes_back
+check "a bad username is explained in plain words" bad_username_is_explained
+check "the root account name is refused" root_is_refused
+check "the review page can change an answer and come back" review_can_change_an_answer
+check "quitting changes nothing" quitting_changes_nothing
+check "a closed keyboard input stops the installer cleanly" input_ending_stops_cleanly
+check "--plain skips the pages" plain_flag_skips_the_pages
+check "without a terminal the plain questions are used" no_terminal_uses_the_plain_questions
+check "presets skip the pages" presets_skip_the_pages
+check "--yes is accepted" yes_flag_is_accepted
+check "--help lists the options and the log file" help_lists_the_options
+check "an unknown option still fails" unknown_option_still_fails
+
+printf '\n%d passed, %d failed\n' "$passed" "$failed"
+(( failed == 0 ))

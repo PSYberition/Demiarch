@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/PSYberition/Demiarch/main/install.s
   | bash -s -- --dry-run
 ```
 
-Then install (it asks questions, then waits for you to type `erase`):
+Then install. It opens a guided, full-screen installer (arrow keys and Enter, Esc to go back) that asks a few plain-English questions, shows a review page, and only erases the drive after you confirm:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/PSYberition/Demiarch/main/install.sh | bash
@@ -53,7 +53,8 @@ directly instead:
 
 ```
 bash core/install.sh --dry-run
-bash core/install.sh
+bash core/install.sh            # guided installer
+bash core/install.sh --plain    # classic text questions (also --no-tui)
 ```
 
 `--dry-run` is the only mode that also runs outside the ISO. It reads the

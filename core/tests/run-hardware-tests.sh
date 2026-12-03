@@ -25,7 +25,7 @@ trap 'rm -rf "$work_directory"' EXIT
 passed=0 failed=0
 declare -a fixture_names=("$@")
 if (( ${#fixture_names[@]} == 0 )); then
-  for fixture in "$fixtures_directory"/*/; do fixture_names+=("$(basename "$fixture")"); done
+  for fixture in "$fixtures_directory"/*/; do [[ -f $fixture/expect.conf ]] && fixture_names+=("$(basename "$fixture")"); done
 fi
 
 for name in "${fixture_names[@]}"; do

@@ -21,7 +21,17 @@
 # It is not safe to run again on a finished install. If it stops partway, running it again
 # starts over from the beginning and, after a new "erase" confirmation, wipes the disks again.
 #
-# Run it with no options and it asks everything, with plain-language menus. For unattended
+# Run it with no options on a screen and it opens a guided, full-screen installer: plain-language
+# pages with a step bar, a Wi-Fi picker, a drive picker with an erase warning, and a review page.
+# Everything it prints is also saved in /tmp/demiarch-install.log. Options:
+#   -n, --dry-run     read this computer, print the whole plan, change nothing
+#   -p, --plain       no full-screen pages: ask the questions one line at a time
+#       --no-tui      the same as --plain
+#   -y, --yes         never ask for the final "type erase" and use the plain questions; for
+#                     unattended installs together with the variables below
+#   -h, --help        this text
+# The plain questions are also used when there is no terminal (a script, a virtual machine
+# without a console) or when every answer is already preset. For unattended
 # installs every answer can be preset with a variable, for example:
 #   DEMIARCH_DISKS="/dev/nvme0n1 /dev/nvme1n1" DEMIARCH_HOSTNAME=pc DEMIARCH_USER=me \
 #   DEMIARCH_PASSWORD=secret DEMIARCH_YES=yes bash core/install.sh
@@ -48,16 +58,41 @@
 set -euo pipefail
 
 # ─────────────────────────────────────────────────────────────────────────────────── helpers ──
-log()  { printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
-warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
-die()  { printf '\n\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+# While the guided pages are on screen (WIZ_ACTIVE=1) nothing may be printed over them, so
+# messages go to the log file instead. Once the install runs, log also moves the progress page on.
+LAST_ERROR=''
+log() {
+  if [[ -n ${WIZ_STATE_FILE:-} ]]; then
+    wiz_stage_set "$*"
+    printf '\n==> %s\n' "$*"
+  elif (( ${WIZ_ACTIVE:-0} )); then
+    printf '\n==> %s\n' "$*" >> "$WIZ_LOG"
+  else
+    printf '\n\033[1;34m==>\033[0m \033[1m%s\033[0m\n' "$*"
+  fi
+}
+warn() {
+  if (( ${WIZ_ACTIVE:-0} )); then printf 'warning: %s\n' "$*" >> "$WIZ_LOG"
+  else printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; fi
+}
+die() {
+  LAST_ERROR=$*
+  if (( ${WIZ_ACTIVE:-0} )); then printf 'error: %s\n' "$*" >> "$WIZ_LOG"
+  else printf '\n\033[1;31merror:\033[0m %s\n' "$*" >&2; fi
+  exit 1
+}
 
 # Until the user confirms, nothing on any drive is touched. Say so when something goes wrong,
 # so nobody panics, and say the opposite once drives have been changed.
 CHANGED=0
 on_exit() {
   local exit_code=$?
-  (( exit_code == 0 )) && return
+  if (( ${WIZ_ACTIVE:-0} )); then
+    (( exit_code == 0 )) && { wiz_leave; return 0; }
+    wiz_failed "$exit_code" "$CHANGED" "$LAST_ERROR"
+    return 0
+  fi
+  (( exit_code == 0 )) && return 0
   if (( CHANGED )); then
     printf '\n\033[1;31mThe install stopped partway.\033[0m' >&2
     printf ' Your drives are half installed.\n' >&2
@@ -70,9 +105,13 @@ trap on_exit EXIT
 
 DRY_RUN=${DEMIARCH_DRY_RUN:-}
 [[ $DRY_RUN == 0 ]] && DRY_RUN=''
+NO_TUI=${DEMIARCH_PLAIN:-}
+[[ $NO_TUI == 0 ]] && NO_TUI=''
 while (( $# )); do
   case $1 in
     -n|--dry-run) DRY_RUN=1 ;;
+    -p|--plain|--no-tui) NO_TUI=1 ;;
+    -y|--yes)     DEMIARCH_YES=yes; NO_TUI=1 ;;
     -h|--help)    awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' \
                     "${BASH_SOURCE[0]}"; exit 0 ;;
     *)            die "unknown option $1 (try --help)" ;;
@@ -104,6 +143,8 @@ source "$HARDWARE_LIBRARY"
 DEMIARCH_ROOT=$REPOSITORY_DIRECTORY/core
 # shellcheck source=core/lib/packages.sh
 source "$DEMIARCH_ROOT/lib/packages.sh"
+# shellcheck source=core/lib/wizard.sh
+source "$DEMIARCH_ROOT/lib/wizard.sh"
 if [[ -n ${DEMIARCH_LOCAL_CONF:-} ]]; then
   [[ -r $DEMIARCH_LOCAL_CONF ]] || die "DEMIARCH_LOCAL_CONF: can't read $DEMIARCH_LOCAL_CONF"
 fi
@@ -166,6 +207,8 @@ ok_timezone() {
   echo "unknown time zone; it looks like America/New_York or Europe/Paris"; return 1
 }
 ok_locale() {
+  # A dry run on a computer without the Arch locale list (a test machine) goes by the spelling.
+  if [[ ! -f /etc/locale.gen && -n $DRY_RUN && $1 =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then return 0; fi
   grep -q "^#\?$1 UTF-8" /etc/locale.gen && return
   echo "unknown language; it looks like en_US.UTF-8 or de_DE.UTF-8"; return 1
 }
@@ -230,6 +273,20 @@ connect_internet() {
 }
 
 # ──────────────────────────────────────────────────────────────────────────────── pre-flight ──
+# The guided pages are used on a terminal, unless the plain questions were asked for (--plain,
+# --yes) or every answer is already preset.
+USE_TUI=''
+all_answers_preset() {
+  [[ -n ${DEMIARCH_DISKS:-} && -n ${DEMIARCH_HOSTNAME:-} && -n ${DEMIARCH_USER:-} \
+    && -n ${DEMIARCH_TIMEZONE:-} && -n ${DEMIARCH_LOCALE:-} && -n ${DEMIARCH_KEYMAP:-} \
+    && -n ${DEMIARCH_PROFILE:-} && ( -n ${DEMIARCH_PASSWORD:-} || -n $DRY_RUN ) ]]
+}
+if [[ -z $NO_TUI ]] && ! all_answers_preset && wiz_available; then USE_TUI=1; fi
+
+if [[ -n $USE_TUI ]]; then
+  wiz_init
+  wiz_welcome
+else
 cat <<'WELCOME'
 
   Welcome to Demiarch.
@@ -241,6 +298,7 @@ cat <<'WELCOME'
   Demiarch always uses whole drives: the drives you pick are completely erased.
 
 WELCOME
+fi
 
 log "Checking your computer"
 [[ $EUID -eq 0 || -n $DRY_RUN ]] \
@@ -258,9 +316,9 @@ with UEFI."
 [[ $HW_UEFI_BITS == 64 ]] || die "32-bit UEFI computers aren't supported"
 
 if [[ -n $DRY_RUN ]]; then
-  echo "Dry run: not checking the internet connection or setting the clock."
+  (( WIZ_ACTIVE )) || echo "Dry run: not checking the internet connection or setting the clock."
 else
-  connect_internet
+  if (( WIZ_ACTIVE )); then wiz_wifi; else connect_internet; fi
   # Update the system clock. Package signatures and TLS need accurate time.
   timedatectl set-ntp true
   for _ in $(seq 1 30); do
@@ -346,6 +404,12 @@ pick_drives() {
     return
   done
 }
+# The guided pages ask every question here, with Back and a review page, and set the same
+# variables the plain questions below would. From then on the two ways are the same script.
+if (( WIZ_ACTIVE )); then
+  wiz_questions
+  if [[ -n $DRY_RUN ]]; then wiz_leave; else wiz_install_begin; fi
+fi
 [[ -n ${DEMIARCH_DISKS:-} ]] || pick_drives
 
 read -r -a DISKS <<< "$DEMIARCH_DISKS"
@@ -607,7 +671,7 @@ $HW_NVIDIA_DRIVER"
   exit 0
 fi
 
-if [[ ${DEMIARCH_YES:-} != yes ]]; then
+if [[ ${DEMIARCH_YES:-} != yes ]] && (( ! WIZ_CONFIRMED )); then
   confirmation=''
   read_answer confirmation "Type  erase  to wipe $(join_words "${DISKS[@]}") and install, \
 or press Ctrl+C to cancel: "
@@ -823,3 +887,4 @@ log "Unmounting"
 umount -R /mnt
 
 log "All done. Remove the USB stick, then type  reboot  to start your new system."
+if (( WIZ_ACTIVE )); then wiz_done; fi
