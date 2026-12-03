@@ -1,0 +1,60 @@
+-- Key bindings both desktops share. mode.lua adds the ones that differ.
+-- The Windows key is Super. Super+/ lists every key in a window.
+
+local home = os.getenv("HOME") or ""
+local hypr = home .. "/.config/hypr/"
+local term = "kitty"
+
+-- Apps (berition's keys, mapped to the apps Demiarch installs)
+hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("wofi --show drun"))
+hl.bind("SUPER + T", hl.dsp.exec_cmd(term))
+hl.bind("SUPER + Return", hl.dsp.exec_cmd(term))
+hl.bind("SUPER + W", hl.dsp.exec_cmd("firefox"))
+hl.bind("SUPER + A", hl.dsp.exec_cmd("pavucontrol"))
+hl.bind("SUPER + N", hl.dsp.exec_cmd("swaync-client -t -sw"))
+hl.bind("SUPER + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle"))
+hl.bind("SUPER + slash", hl.dsp.exec_cmd(term .. " --class demiarch-float -e less " .. hypr .. "cheatsheet.txt"))
+hl.bind("SUPER + Escape", hl.dsp.exec_cmd(hypr .. "power.sh"))
+
+-- Windows
+hl.bind("SUPER + Q", hl.dsp.window.close())
+hl.bind("ALT + F4", hl.dsp.window.close())
+hl.bind("SUPER + F", hl.dsp.window.fullscreen({ action = "toggle" }))
+hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
+hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
+
+-- Workspaces: Super+1..0 switch. Super+Shift+number (or berition's Super+F1..F10) moves
+-- the window there.
+for i = 1, 10 do
+  local key = i % 10
+  hl.bind("SUPER + " .. key, hl.dsp.focus({ workspace = i }))
+  hl.bind("SUPER + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
+  hl.bind("SUPER + F" .. i, hl.dsp.window.move({ workspace = i }))
+end
+
+-- Screenshots: drag to choose an area. Saved to Pictures and copied.
+hl.bind("Print", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
+hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
+hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
+
+-- Sound, brightness and media keys work even on the lock screen.
+local held = { locked = true, repeating = true }
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), held)
+hl.bind("XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), held)
+hl.bind("XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), { locked = true })
+hl.bind("XF86AudioMicMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"), { locked = true })
+hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd("brightnessctl set 5%+"), held)
+hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl set 5%-"), held)
+hl.bind("XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), { locked = true })
+hl.bind("XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), { locked = true })
+hl.bind("XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
+hl.bind("XF86AudioPause", hl.dsp.exec_cmd("playerctl play-pause"), { locked = true })
+
+-- Cursor zoom (berition): Super + scroll wheel zooms around the pointer.
+local function zoom(factor)
+  local now = hl.get_config("cursor.zoom_factor") or 1.0
+  local level = math.max(1.0, math.min(now * factor, 10.0))
+  hl.config({ cursor = { zoom_factor = level } })
+end
+hl.bind("SUPER + mouse_up", function() zoom(1.1) end, { description = "Zoom in" })
+hl.bind("SUPER + mouse_down", function() zoom(0.9) end, { description = "Zoom out" })

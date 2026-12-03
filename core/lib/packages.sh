@@ -499,7 +499,8 @@ module_install() {
 
 # install_profile NAME: install every module a desktop profile lists, in order.
 install_profile() {
-  local name=$1 reason module
+  local name reason module
+  name=$(desktop_profile_name "$1")
   reason=$(desktop_profile_ready "$name") || die "$reason"
   log "Desktop: $(desktop_profile_get "$name" title)"
   for module in $(desktop_profile_modules "$name"); do

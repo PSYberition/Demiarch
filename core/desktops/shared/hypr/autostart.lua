@@ -1,0 +1,25 @@
+-- Autostart: session variables, then what starts once the session is up.
+
+hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
+hl.env("XDG_SESSION_DESKTOP", "Hyprland")
+hl.env("XDG_SESSION_TYPE", "wayland")
+hl.env("GDK_BACKEND", "wayland,x11")
+hl.env("QT_QPA_PLATFORM", "wayland;xcb")
+hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+hl.env("XDG_MENU_PREFIX", "gnome-")
+
+local home = os.getenv("HOME") or ""
+
+hl.on("hyprland.start", function()
+  hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE")
+  -- Sound. The sockets are also enabled for the account; this covers the first login.
+  hl.exec_cmd("systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service")
+  -- Dark GTK programs, like berition.
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface color-scheme prefer-dark")
+  hl.exec_cmd("gsettings set org.gnome.desktop.interface gtk-theme Adwaita-dark")
+  hl.exec_cmd("hyprpolkitagent")
+  hl.exec_cmd("swaync")
+  hl.exec_cmd(home .. "/.config/hypr/bar.sh start")
+  hl.exec_cmd("nm-applet --indicator")
+  hl.exec_cmd("hypridle")
+end)

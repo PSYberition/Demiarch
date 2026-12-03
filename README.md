@@ -2,7 +2,7 @@
 
 Demiarch is a universal Arch Linux installer and toolbox. Boot the official
 Arch ISO, run one script, and end up with a base
-system and, if you want it, a tiling Hyprland desktop.
+system and, if you want it, a Hyprland desktop.
 
 Hardware is detected, not listed: the same install chooses CPU microcode and
 graphics drivers for NVIDIA, AMD Radeon or Intel, including laptops with two
@@ -64,7 +64,7 @@ before the `erase` question.
 
 The installer checks the basics (UEFI, network, clock), detects hardware,
 and asks for the drive or drives, the layout if you picked more than one,
-a username, a hostname, and whether to install the tiling desktop. It then:
+a username, a hostname, and which desktop to install. It then:
 
 - wipes and partitions the chosen disks (a 1 GiB EFI system partition on
   the first disk, the rest as btrfs with snapshot-ready subvolumes)
@@ -75,7 +75,7 @@ a username, a hostname, and whether to install the tiling desktop. It then:
 - writes `/etc/demiarch/hardware.conf` and copies the toolbox into the new
   system
 - unless you declined the desktop, runs `demiarch install` inside the new
-  system for the small default set and the native Hyprland profile
+  system for the small default set and the chosen Hyprland profile
 
 The first boot goes to a TUI login screen (ly), styled to match the Tokyo Night
 desktop, and that login starts Hyprland.
@@ -97,8 +97,9 @@ rest):
 - `DEMIARCH_DISKS` — space-separated whole disks; the first also holds `/boot`
 - `DEMIARCH_LAYOUT` — `single` (default), `raid0`, or `raid1` when there are
   several disks
-- `DEMIARCH_PROFILE` — `native` (tiling Hyprland, the default) or `none`
-  (base system only)
+- `DEMIARCH_PROFILE` — `standard` (Windows-style taskbar and floating
+  windows, the default), `tiling` (keyboard-driven Hyprland; `native` is
+  the old name and still works), or `none` (base system only)
 - `DEMIARCH_YES=yes` — skip the typed `erase` confirmation (this wipes disks)
 - `DEMIARCH_LIB32_DRIVERS=no` — leave out 32-bit graphics drivers and
   multilib
@@ -120,10 +121,13 @@ Built:
   file says where the package comes from, which services to enable, which
   files to link, and any setup). A name with no module is installed from
   the official repositories, or from the AUR when it is not in them.
-  `--profile native` installs the default desktop set. `--list` shows
-  modules, `--dry-run` prints a plan, and running it again skips packages
-  that are already installed. `--yes` answers yes for official packages
-  only; AUR packages are still asked about unless you pass `--yes-aur`.
+  `--profile standard` installs the Windows-style desktop (the default);
+  `--profile tiling` installs the keyboard-driven one (`native` still
+  works). `--list` shows modules, `--dry-run` prints a plan, and running
+  it again skips packages that are already installed. `--yes` answers yes
+  for official packages. The desktop profiles install only official
+  packages, so they need no AUR confirmation. Other names can still come
+  from the AUR, and those are asked about unless you pass `--yes-aur`.
   It refuses to run on the ISO, where installed packages would be lost on
   reboot.
 - `demiarch hardware` — detect the machine and print a summary. `--write`
@@ -170,7 +174,7 @@ Drivers:
   `lib32-nvidia-utils`). The installer turns on the multilib repository
   in the new system's `pacman.conf` when they are included.
 
-On an NVIDIA desktop that drives the screens, the Hyprland machine layer
+On an NVIDIA desktop that drives the screens, the Hyprland hardware layer
 and `/etc/demiarch/session.env` get `LIBVA_DRIVER_NAME=nvidia` and
 `__GLX_VENDOR_LIBRARY_NAME=nvidia`, and `nvidia_drm modeset=1` is set when
 nothing else has already asked for it. A virtual machine gets
@@ -178,22 +182,34 @@ nothing else has already asked for it. A virtual machine gets
 
 ## Desktop
 
-The only profile that exists today is **Native Hyprland**: tiled windows,
-workspaces and keyboard-driven control, in `core/desktops/native/`. It
-ships HyprPanel, a Windows-like bar with a start menu, tray, quick settings
-and notifications (Super+B hides or shows it; create `~/.config/hypr/bar.hide`
-to start with the bar hidden), a terminal, a file manager, a launcher, a
-lock screen and fonts that cover emoji, Latin, CJK and symbols. There are
-no Hyprland plugins. The bar (`ags-hyprpanel-git`) is built from the AUR
-during the first install of the tiling desktop, which takes a few extra
-minutes. The login screen is ly, a TUI greeter on tty2 with a Tokyo Night colormix theme.
+The installer offers three desktops:
 
-Look, feel, apps and a generated machine layer (`~/.config/hypr/machine.lua`)
-are separate files. The machine layer is written from detected hardware and
-is not committed.
+- **Standard desktop** (the default): a Windows-style Hyprland session with
+  floating windows, Alt+Tab, and a taskbar along the bottom (an Apps menu,
+  open windows, tray, audio, Wi-Fi, Bluetooth, notifications, clock and
+  power). It lives in `core/desktops/standard/`.
+- **Tiling desktop**: keyboard-driven tiling Hyprland, with windows side by
+  side and a bar along the top. It lives in `core/desktops/tiling/`.
+  Super+B hides or shows the bar; create `~/.config/hypr/bar.hide` to start
+  with the bar hidden.
+- **No desktop**: the base system only, with a text login.
 
-A "familiar" (windows-like) Hyprland profile is not built. The installer
-offers the tiling desktop or no desktop.
+Both Hyprland desktops share the rest of the session in
+`core/desktops/shared/`: a terminal (kitty), a browser (firefox), a file
+manager (thunar), a launcher (wofi), a lock screen (hyprlock),
+notifications (swaync), fonts, and a generated hardware layer
+(`~/.config/hypr/hardware.lua`). There are no Hyprland plugins. Every
+package comes from the official repositories; nothing is built from the
+AUR.
+
+Hyprland 0.57 reads only Lua, so the session is a small set of Lua files
+rather than hyprlang `.conf`. The entry file (`~/.config/hypr/hyprland.lua`)
+loads hardware, visuals, input, binds, the profile's mode, window rules
+and autostart. The hardware layer is written from detected hardware and is
+not committed. Shared window rules cover games (Steam, Proton, gamescope),
+Steam popups, file pickers, polkit prompts and Picture-in-Picture, so
+everyday apps and games should open without extra fiddling. The login
+screen is ly, a TUI greeter on tty2 with a Tokyo Night colormix theme.
 
 ## Tests
 
@@ -205,8 +221,12 @@ core/tests/run-install-plan-tests.sh
 core/tests/run-desktop-tests.sh
 core/tests/run-bootstrap-tests.sh
 shellcheck -x install.sh core/install.sh core/bin/demiarch core/lib/*.sh \
-  core/tools/* core/tests/*.sh core/desktops/native/*.sh
+  core/tools/* core/tests/*.sh core/desktops/shared/hypr/*.sh
 ```
+
+`core/tests/check-hyprland-config.sh` asks Hyprland itself whether each
+desktop's Lua loads (`Hyprland --verify-config`). It needs Hyprland 0.57
+or later, so it runs on an Arch machine, not in the quick tests.
 
 The install plan and bootstrap tests check language names against
 `/etc/locale.gen`, so they expect an Arch system (or one with that file).
@@ -242,7 +262,7 @@ core/
   lib/        shared helpers, including hardware detection
   tools/      one script per tool
   packages/   one .conf module per optional package
-  desktops/   native/, the tiling Hyprland profile
+  desktops/   standard/, tiling/, and shared/ (Hyprland Lua, bars, scripts)
   tests/      quick tests, an optional VM install, and fixtures/
 ```
 

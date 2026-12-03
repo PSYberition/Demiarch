@@ -1,0 +1,131 @@
+-- Rules: out-of-the-box defaults so games and everyday apps just work. Loaded after
+-- mode.lua, so these win over the desktop's general floating or tiling rules.
+
+-- ── Games ─────────────────────────────────────────────────────────────────────────────────
+-- The screen never locks while something is fullscreen (a film, a game).
+hl.window_rule({ name = "fullscreen-awake", match = { class = ".*" }, idle_inhibit = "fullscreen" })
+
+-- Steam/Proton games are steam_app_<id>; gamescope and Minecraft too. Tag them, then treat
+-- every game the same: may tear (see allow_tearing in visuals.lua), never see-through,
+-- no blur, shadow, rounding, dimming or animation, and the screen stays awake.
+hl.window_rule({
+  name = "tag-games",
+  match = { class = "^(steam_app_.*|gamescope|Minecraft.*|minecraft-launcher)$" },
+  tag = "+game",
+})
+hl.window_rule({ name = "tag-game-content", match = { content = "game" }, tag = "+game" })
+hl.window_rule({
+  name = "games",
+  match = { tag = "game" },
+  content = "game",
+  immediate = true,
+  opaque = true,
+  no_blur = true,
+  no_shadow = true,
+  no_dim = true,
+  no_anim = true,
+  rounding = 0,
+  idle_inhibit = "always",
+})
+
+-- Anything fullscreen (games, videos): full opacity, square, plain, and no idle lock.
+hl.window_rule({
+  name = "fullscreen-plain",
+  match = { fullscreen = true },
+  opaque = true,
+  no_blur = true,
+  no_shadow = true,
+  no_dim = true,
+  rounding = 0,
+  border_size = 0,
+})
+
+-- ── Steam ─────────────────────────────────────────────────────────────────────────────────
+-- Friends, settings and other small Steam windows float in the middle.
+hl.window_rule({
+  name = "steam-popups",
+  match = {
+    class = "^steam$",
+    title = "^(Friends List|Steam Settings|Settings|Properties.*|Screenshot Manager|"
+      .. "Steam - News.*|Game Servers|Players|Add Non-Steam Game|Product Activation|"
+      .. "Steam Guard.*|Special Offers|Sign in to Steam|Launching.*)$",
+  },
+  float = true,
+  center = true,
+})
+-- Steam's menus are untitled windows: keep them focused so they don't vanish.
+hl.window_rule({
+  name = "steam-menus",
+  match = { class = "^steam$", title = "^$" },
+  stay_focused = true,
+  min_size = { 1, 1 },
+})
+
+-- ── Dialogs ───────────────────────────────────────────────────────────────────────────────
+hl.window_rule({ name = "dialogs-float", match = { modal = true }, float = true, center = true })
+-- File pickers (GTK portal and in-app), with a comfortable size.
+hl.window_rule({
+  name = "file-pickers",
+  match = { class = "^(xdg-desktop-portal-gtk|org.freedesktop.impl.portal.*)$" },
+  float = true,
+  center = true,
+  size = { "monitor_w*0.55", "monitor_h*0.6" },
+})
+hl.window_rule({
+  name = "file-picker-titles",
+  match = { title = "^(Open File|Open Files|Save File|Save As|Open Folder|Select a File|"
+    .. "Choose Files|File Upload|Open|Save|Select Folder.*)$" },
+  float = true,
+  center = true,
+})
+-- Password prompts stay on top and keep the keyboard.
+hl.window_rule({
+  name = "password-prompts",
+  match = { class = "^(hyprpolkitagent|org.hyprland.polkitagent|.*polkit.*|pinentry-.*|gcr-prompter)$" },
+  float = true,
+  center = true,
+  pin = true,
+  stay_focused = true,
+  dim_around = true,
+})
+-- Small control windows float: sound, network, the key list, Bluetooth in a terminal.
+hl.window_rule({
+  name = "utilities-float",
+  match = { class = "^(org.pulseaudio.pavucontrol|nm-connection-editor|demiarch-float|"
+    .. "org.gnome.Calculator|xdg-desktop-portal-hyprland)$" },
+  float = true,
+  center = true,
+  size = { "monitor_w*0.45", "monitor_h*0.55" },
+})
+
+-- ── Picture-in-Picture ────────────────────────────────────────────────────────────────────
+-- Floats in the bottom-right corner, on every workspace, keeping its shape.
+hl.window_rule({
+  name = "picture-in-picture",
+  match = { title = "^(Picture-in-Picture|Picture in picture|Picture in Picture)$" },
+  float = true,
+  pin = true,
+  keep_aspect_ratio = true,
+  no_initial_focus = true,
+  size = { "monitor_w*0.25", "monitor_h*0.25" },
+  move = { "monitor_w-window_w-24", "monitor_h-window_h-72" },
+  opacity = "1.0 override 1.0 override",
+})
+
+-- ── Xwayland ──────────────────────────────────────────────────────────────────────────────
+-- Invisible Xwayland drag helpers must never take focus.
+hl.window_rule({
+  name = "xwayland-drags",
+  match = { class = "^$", title = "^$", xwayland = true, float = true, fullscreen = false, pin = false },
+  no_focus = true,
+})
+
+-- ── Layers (bar, launcher, notifications) ─────────────────────────────────────────────────
+hl.layer_rule({ name = "launcher-dim", match = { namespace = "^wofi$" }, dim_around = true, blur = true })
+hl.layer_rule({ name = "bar-blur", match = { namespace = "^waybar$" }, blur = true, ignore_alpha = 0.3 })
+hl.layer_rule({
+  name = "notifications-blur",
+  match = { namespace = "^swaync-(control-center|notification-window)$" },
+  blur = true,
+  ignore_alpha = 0.3,
+})

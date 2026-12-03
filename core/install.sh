@@ -43,9 +43,10 @@
 #                     single  all space usable, no redundancy (default)
 #                     raid0   all space usable, striped for speed, no redundancy
 #                     raid1   mirrored, half the space usable, survives one dead disk
-# DEMIARCH_PROFILE  native installs the tiling Hyprland desktop (the default a real install
-#                   offers). none stops after the base system. A dry run uses native when
-#                   this is unset, and says so.
+# DEMIARCH_PROFILE  standard installs the Windows-style Hyprland desktop (floating windows and a
+#                   taskbar; the default a real install offers). tiling installs the
+#                   keyboard-driven tiling desktop (native is its old name). none stops after
+#                   the base system. A dry run uses standard when this is unset, and says so.
 # DEMIARCH_LIB32_DRIVERS
 #                   no leaves out the 32-bit graphics drivers and the multilib repository,
 #                   which are installed by default. LIB32_DRIVERS=no in local.conf does the
@@ -496,34 +497,39 @@ ask DEMIARCH_TIMEZONE "Time zone" "${timezone_guess:-UTC}" ok_timezone
 ask DEMIARCH_LOCALE   "Language"  "en_US.UTF-8" ok_locale
 ask DEMIARCH_KEYMAP   "Keyboard layout" "us" ok_keymap
 
-# The desktop. Familiar is not offered yet. A dry run does not ask: it plans the tiling
-# desktop unless DEMIARCH_PROFILE was set, and it says so below.
+# The desktop. A dry run does not ask: it plans the standard desktop unless DEMIARCH_PROFILE
+# was set, and it says so below. native, the old name of the tiling desktop, still works.
 PROFILE_WAS_SET=0
 [[ -n ${DEMIARCH_PROFILE:-} ]] && PROFILE_WAS_SET=1
 choose_profile() {
   if [[ -n ${DEMIARCH_PROFILE:-} ]]; then
-    [[ $DEMIARCH_PROFILE == native || $DEMIARCH_PROFILE == none ]] \
-      || die "DEMIARCH_PROFILE must be native or none"
-    return 0
+    DEMIARCH_PROFILE=$(desktop_profile_name "$DEMIARCH_PROFILE")
+    case $DEMIARCH_PROFILE in
+      standard|tiling|none) return 0 ;;
+      *) die "DEMIARCH_PROFILE must be standard, tiling or none" ;;
+    esac
   fi
   if [[ -n $DRY_RUN ]]; then
-    DEMIARCH_PROFILE=native
+    DEMIARCH_PROFILE=standard
     return 0
   fi
   echo
   echo "  What should be on the screen after you log in?"
   echo
-  echo "  1) Tiling desktop. Windows sit side by side, you switch workspaces, and the"
+  echo "  1) Standard desktop. A Windows-style taskbar along the bottom, and windows you"
+  echo "     move and resize with the mouse."
+  echo "  2) Tiling desktop. Windows sit side by side, you switch workspaces, and the"
   echo "     keyboard does most of the work."
-  echo "  2) No desktop. Just the base system, if you want to build the rest yourself."
+  echo "  3) No desktop. Just the base system, if you want to build the rest yourself."
   echo
   local reply
   while true; do
-    read_answer reply "Choose 1 or 2 [1]: "
+    read_answer reply "Choose 1, 2 or 3 [1]: "
     case ${reply:-1} in
-      1) DEMIARCH_PROFILE=native; return 0 ;;
-      2) DEMIARCH_PROFILE=none; return 0 ;;
-      *) warn "type 1 or 2" ;;
+      1) DEMIARCH_PROFILE=standard; return 0 ;;
+      2) DEMIARCH_PROFILE=tiling; return 0 ;;
+      3) DEMIARCH_PROFILE=none; return 0 ;;
+      *) warn "type 1, 2 or 3" ;;
     esac
   done
 }
@@ -583,11 +589,11 @@ echo "  Computer name:  $DEMIARCH_HOSTNAME"
 echo "  Your account:   $DEMIARCH_USER"
 echo "  Time zone:      $DEMIARCH_TIMEZONE"
 echo "  Language:       $DEMIARCH_LOCALE, keyboard $DEMIARCH_KEYMAP"
-if [[ $DEMIARCH_PROFILE == none ]]; then
-  echo "  Desktop:        none, the base system only"
-else
-  echo "  Desktop:        tiling Hyprland, with HyprPanel (built from the AUR)"
-fi
+case $DEMIARCH_PROFILE in
+  none)     echo "  Desktop:        none, the base system only" ;;
+  standard) echo "  Desktop:        standard (Windows-style taskbar and floating windows)" ;;
+  tiling)   echo "  Desktop:        tiling Hyprland (keyboard-driven)" ;;
+esac
 echo "  This computer:  $HW_CHASSIS, $HW_CPU_VENDOR processor, \
 graphics ${HW_GPU_VENDORS:-none}"
 echo
@@ -652,14 +658,15 @@ $HW_NVIDIA_DRIVER"
   if [[ $DEMIARCH_PROFILE == none ]]; then
     echo "  Desktop: none. The new system boots to a text login."
   else
-    echo "  Desktop: native Hyprland, installed inside the new system"
-    echo "    demiarch install --profile native --yes --yes-aur"
-    echo "    modules: $(desktop_profile_modules native)" | fold -s -w 92 | sed '2,$ s/^/    /'
-    echo "    The bar (HyprPanel, ags-hyprpanel-git) is built from the AUR; first install"
-    echo "    takes a few extra minutes to compile it and the libraries it needs."
-    echo "    machine layer: generated from the detected monitors and graphics"
+    echo "  Desktop: $(desktop_profile_get "$DEMIARCH_PROFILE" title), installed inside the new system"
+    echo "    demiarch install --profile $DEMIARCH_PROFILE --yes"
+    echo "    modules: $(desktop_profile_modules "$DEMIARCH_PROFILE")" \
+      | fold -s -w 92 | sed '2,$ s/^/    /'
+    echo "    Every package comes from the official repositories; nothing is built from the AUR."
+    echo "    Hyprland layers: hyprland visuals input binds mode rules autostart (.lua)"
+    echo "    hardware layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then
-      echo "    A real install asks which desktop. This dry run assumes the tiling one."
+      echo "    A real install asks which desktop. This dry run assumes the standard one."
     fi
   fi
   echo
@@ -870,16 +877,14 @@ arch-chroot /mnt passwd -l root >/dev/null
 # itself it still refuses.
 if [[ $DEMIARCH_PROFILE != none ]]; then
   log "Installing the desktop"
-  # --yes-aur is required here: HyprPanel comes from the AUR, makepkg will not
-  # run as root, and the new account has no passwordless sudo. packages.sh
-  # builds as that account and installs the finished package as root.
+  # Every desktop package is in the official repositories, so nothing is built from the
+  # AUR and no AUR switch is passed.
   arch-chroot /mnt env \
     DEMIARCH_USER="$DEMIARCH_USER" \
     DEMIARCH_KEYMAP="$DEMIARCH_KEYMAP" \
     DEMIARCH_PROFILE="$DEMIARCH_PROFILE" \
     DEMIARCH_ASSUME_YES=1 \
-    DEMIARCH_ASSUME_AUR=1 \
-    /usr/local/bin/demiarch install --profile "$DEMIARCH_PROFILE" --yes --yes-aur
+    /usr/local/bin/demiarch install --profile "$DEMIARCH_PROFILE" --yes
 fi
 
 # ────────────────────────────────────────────────────────────────────────────────────── done ──

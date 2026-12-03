@@ -105,6 +105,39 @@ input_ending_stops_cleanly() {
   (( status == 1 )) && out_has 'the keyboard input ended'
 }
 
+desktop_page_offers_three_choices() {
+  run_wizard "$HAPPY"
+  screen_has 'Standard desktop' && screen_has 'Windows-style taskbar and floating windows' \
+    && screen_has 'Tiling desktop' && screen_has 'Keyboard-driven tiling Hyprland' \
+    && screen_has 'No desktop' && screen_has 'Base system only' \
+    && out_has 'Desktop:        standard (Windows-style taskbar and floating windows)' \
+    && out_has 'demiarch install --profile standard --yes'
+}
+tiling_can_be_chosen() {
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
+  keys+="j$ENTER"                                         # desktop: tiling
+  keys+="$ENTER"'j'"$ENTER"                                # review ok, show the plan
+  run_wizard "$keys"
+  (( status == 0 )) && out_has 'Desktop:        tiling Hyprland (keyboard-driven)' \
+    && out_has 'demiarch install --profile tiling --yes'
+}
+no_desktop_can_be_chosen() {
+  local keys="$ENTER$ENTER$ENTER$ENTER$ENTER${ENTER}alex${ENTER}"
+  keys+="jj$ENTER"                                        # desktop: none
+  keys+="$ENTER"'j'"$ENTER"
+  run_wizard "$keys"
+  (( status == 0 )) && out_has 'Desktop:        none, the base system only' \
+    && out_has 'Desktop: none. The new system boots to a text login.'
+}
+native_preset_means_tiling() {
+  status=0
+  env DEMIARCH_SYSROOT="$fixture/root" DEMIARCH_VIRT=kvm DEMIARCH_DISKS=/dev/vda \
+    DEMIARCH_HOSTNAME=h DEMIARCH_USER=u DEMIARCH_TIMEZONE=UTC DEMIARCH_LOCALE=en_US.UTF-8 \
+    DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=native \
+    bash "$installer" --dry-run --plain < /dev/null > "$work/stdout.txt" 2>&1 || status=$?
+  (( status == 0 )) && out_has 'demiarch install --profile tiling --yes' && ! out_has 'yes-aur'
+}
+
 # ── plain installer still works ──
 plain_flag_skips_the_pages() {
   status=0
@@ -208,7 +241,7 @@ unknown_option_still_fails() {
     (
       DEMIARCH_TUI_IN=/dev/null DEMIARCH_TUI_OUT=$out TERM=xterm
       DEMIARCH_INSTALL_LOG=$work/install.log
-      WIZ_LOG=$work/install.log DEMIARCH_PROFILE=native
+      WIZ_LOG=$work/install.log DEMIARCH_PROFILE=standard
       wiz_init
       wiz_install_begin
       wiz_stage_set 'Erasing and partitioning'
@@ -336,6 +369,10 @@ check "no screen codes leak into the installer's own output" no_screen_codes_lea
 check "Esc goes back a page" esc_goes_back
 check "a bad username is explained in plain words" bad_username_is_explained
 check "the root account name is refused" root_is_refused
+check "the desktop page offers standard, tiling and none in plain words" desktop_page_offers_three_choices
+check "the tiling desktop can be chosen" tiling_can_be_chosen
+check "no desktop can be chosen" no_desktop_can_be_chosen
+check "the old name native still means tiling" native_preset_means_tiling
 check "the review page can change an answer and come back" review_can_change_an_answer
 check "quitting changes nothing" quitting_changes_nothing
 check "a closed keyboard input stops the installer cleanly" input_ending_stops_cleanly

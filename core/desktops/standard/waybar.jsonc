@@ -1,0 +1,76 @@
+{
+  "layer": "top",
+  "position": "bottom",
+  "height": 44,
+  "spacing": 6,
+  "margin-left": 12,
+  "margin-right": 12,
+  "margin-bottom": 8,
+  "modules-left": ["custom/start", "wlr/taskbar"],
+  "modules-right": [
+    "tray", "pulseaudio", "network", "bluetooth", "custom/notifications", "clock", "custom/power"
+  ],
+  "custom/start": {
+    "format": "  Apps",
+    "tooltip-format": "All your programs (Super+Space)",
+    "on-click": "wofi --show drun"
+  },
+  "wlr/taskbar": {
+    "format": "{icon} {title:.24}",
+    "icon-size": 20,
+    "all-outputs": false,
+    "tooltip-format": "{title}",
+    "on-click": "activate",
+    "on-click-middle": "close",
+    "on-click-right": "minimize-raise",
+    "ignore-list": ["wofi"]
+  },
+  "tray": { "icon-size": 18, "spacing": 10 },
+  "pulseaudio": {
+    "format": "{icon} {volume}%",
+    "format-muted": " muted",
+    "format-icons": { "default": ["", "", ""], "headphone": "" },
+    "tooltip-format": "Sound: click for settings, scroll to change the volume",
+    "on-click": "pavucontrol",
+    "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+  },
+  "network": {
+    "format-wifi": " {essid}",
+    "format-ethernet": "󰈀 Wired",
+    "format-disconnected": "󰖪 Offline",
+    "tooltip-format": "{ifname}: {ipaddr}. Click to change the network",
+    "on-click": "kitty --class demiarch-float -e nmtui"
+  },
+  "bluetooth": {
+    "format": " {status}",
+    "format-connected": " {device_alias}",
+    "format-off": "󰂲 Off",
+    "format-disabled": "󰂲 Off",
+    "tooltip-format": "Bluetooth: click to pair or connect",
+    "on-click": "kitty --class demiarch-float -e bluetui"
+  },
+  "custom/notifications": {
+    "tooltip": false,
+    "format": "{icon}",
+    "format-icons": {
+      "notification": "󰂚", "none": "󰂜",
+      "dnd-notification": "󰂛", "dnd-none": "󰂛",
+      "inhibited-notification": "󰂚", "inhibited-none": "󰂜",
+      "dnd-inhibited-notification": "󰂛", "dnd-inhibited-none": "󰂛"
+    },
+    "return-type": "json",
+    "exec": "swaync-client -swb",
+    "on-click": "swaync-client -t -sw",
+    "on-click-right": "swaync-client -d -sw",
+    "escape": true
+  },
+  "clock": {
+    "format": "{:%H:%M  %a %d %b}",
+    "tooltip-format": "<tt>{calendar}</tt>"
+  },
+  "custom/power": {
+    "format": "⏻",
+    "tooltip-format": "Lock, log out, restart or shut down",
+    "on-click": "~/.config/hypr/power.sh"
+  }
+}

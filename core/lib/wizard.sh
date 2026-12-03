@@ -564,11 +564,17 @@ wiz_screen_password() {
 wiz_screen_desktop() {
   WIZ_CURRENT_STEP=Account
   local sel=0
-  [[ ${DEMIARCH_PROFILE:-} == none ]] && sel=1
-  wiz_menu Account "What should you see after you log in?" "" "$sel" \
-    "Tiling desktop|Windows sit side by side, with a bar along the bottom. The keyboard does most of the work." \
-    "No desktop|Only the base system, if you want to build the rest yourself." || return 1
-  if [[ $WIZ_CHOICE == 0 ]]; then WIZ_PROFILE=native; else WIZ_PROFILE=none; fi
+  case ${WIZ_PROFILE:-standard} in tiling) sel=1 ;; none) sel=2 ;; esac
+  wiz_menu Account "What should you see after you log in?" \
+    "You can pick the other desktop later. Not sure? Choose the first one." "$sel" \
+    "Standard desktop|Windows-style taskbar and floating windows. Click and drag, like Windows." \
+    "Tiling desktop|Keyboard-driven tiling Hyprland. Windows sit side by side." \
+    "No desktop|Base system only, if you want to build the rest yourself." || return 1
+  case $WIZ_CHOICE in
+    0) WIZ_PROFILE=standard ;;
+    1) WIZ_PROFILE=tiling ;;
+    *) WIZ_PROFILE=none ;;
+  esac
 }
 
 # wiz_summary: the choices in plain English, one per line.
@@ -589,8 +595,11 @@ wiz_summary() {
   printf 'Language:        %s\n' "$WIZ_LOCALE"
   printf 'Computer name:   %s\n' "$WIZ_HOSTNAME"
   printf 'Your account:    %s\n' "$WIZ_USER"
-  if [[ $WIZ_PROFILE == none ]]; then printf 'Desktop:         none, the base system only\n'
-  else printf 'Desktop:         tiling Hyprland\n'; fi
+  case $WIZ_PROFILE in
+    none)   printf 'Desktop:         none, the base system only\n' ;;
+    tiling) printf 'Desktop:         tiling (keyboard-driven Hyprland)\n' ;;
+    *)      printf 'Desktop:         standard (Windows-style taskbar and floating windows)\n' ;;
+  esac
 }
 
 # wiz_screen_review: the summary, and a way back to any answer. 0 = install, 1 = back,
@@ -653,7 +662,8 @@ wiz_questions() {
   WIZ_TIMEZONE=${DEMIARCH_TIMEZONE:-UTC} WIZ_KEYMAP=${DEMIARCH_KEYMAP:-us}
   WIZ_LOCALE=${DEMIARCH_LOCALE:-en_US.UTF-8} WIZ_HOSTNAME=${DEMIARCH_HOSTNAME:-}
   WIZ_USER=${DEMIARCH_USER:-} WIZ_PASSWORD=${DEMIARCH_PASSWORD:-}
-  WIZ_PROFILE=${DEMIARCH_PROFILE:-native}
+  WIZ_PROFILE=${DEMIARCH_PROFILE:-standard}
+  [[ $WIZ_PROFILE == native ]] && WIZ_PROFILE=tiling
   WIZ_CONFIRMED=0
   while (( i < ${#screens[@]} )); do
     name=${screens[i]}
@@ -721,7 +731,7 @@ wiz_stage_label() {
 # wiz_install_begin: send everything install.sh prints to the log file and show the progress page.
 wiz_install_begin() {
   local -a keys=(drive base setup boot account)
-  [[ ${DEMIARCH_PROFILE:-native} == none ]] || keys+=(desktop)
+  [[ ${DEMIARCH_PROFILE:-standard} == none ]] || keys+=(desktop)
   keys+=(finish)
   WIZ_STAGE_KEYS=("${keys[@]}")
   WIZ_START_TIME=$SECONDS

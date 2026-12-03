@@ -1,0 +1,30 @@
+Demiarch keys (tiling desktop)
+
+The Windows key is called Super. Hold it, then tap the other key.
+
+  Super + Space      open the list of programs (Super + R does the same)
+  Super + T          terminal (Super + Enter too)
+  Super + W          web browser
+  Super + D          file manager
+  Super + A          sound settings
+  Super + N          notifications
+  Super + Q          close the window (Alt + F4 too)
+  Super + F          fullscreen
+  Super + E          float the window, or put it back into the tiles
+  Super + H/J/K/L    focus left / down / up / right
+  Super + arrows     swap the window in that direction
+  Super + Ctrl + H/J/K/L
+                     resize the window (hold)
+  Super + M          one more window in the middle column; Super + Ctrl + M one less
+  Super + 1 to 0     switch workspace
+  Super + Shift + number, or Super + F1 to F10
+                     move the window to that workspace
+  Super + scroll     zoom in and out around the pointer
+  Super + Alt + L    lock the screen
+  Super + Escape     lock, log out, restart or shut down
+  Super + B          hide or show the bar
+  Print              screenshot (Super + Shift + S, Super + Alt + S): drag an area
+  Super + /          show this list
+
+Mouse: hold Super and drag to move a window, or drag with the right button to resize.
+Create ~/.config/hypr/bar.hide to start with the bar hidden.

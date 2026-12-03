@@ -123,7 +123,7 @@ export DEMIARCH_TIMEZONE=UTC
 export DEMIARCH_LOCALE=en_US.UTF-8
 export DEMIARCH_KEYMAP=us
 export DEMIARCH_YES=yes
-export DEMIARCH_PROFILE=native
+export DEMIARCH_PROFILE=standard
 export DEMIARCH_ASSUME_YES=1
 bash /root/demiarch/core/install.sh
 echo "guest: enabling a serial console on the installed system"
@@ -154,17 +154,17 @@ auto_login_session = demiarch-hyprland
 EOF
 echo testpass | sudo -S systemctl restart ly@tty2
 sleep 40
-ps -eo user,args | grep -E 'ly-dm|ly@|Hyprland|hyprland|demiarch-session|hyprpanel' | grep -v grep
+ps -eo user,args | grep -E 'ly-dm|ly@|Hyprland|hyprland|demiarch-session|waybar' | grep -v grep
 echo HYPR_PROCS_DONE
 echo '--- session env ---'
 echo testpass | sudo -S cat /etc/demiarch/session.env
-echo '--- machine layer ---'
-sed -n '1,80p' /home/testuser/.config/hypr/machine.lua
+echo '--- hardware layer ---'
+sed -n '1,80p' /home/testuser/.config/hypr/hardware.lua
 echo '--- ly ---'
 echo testpass | sudo -S journalctl -b -u ly@tty2 --no-pager -n 80
 echo '--- hyprland mentions ---'
 echo testpass | sudo -S journalctl -b --no-pager \
-  | grep -i -E 'hyprland|demiarch-session|hyprpanel|error' | tail -n 80
+  | grep -i -E 'hyprland|demiarch-session|waybar|error' | tail -n 80
 echo CHECK_DONE
 poweroff
 GUEST
