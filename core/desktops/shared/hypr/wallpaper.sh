@@ -4,7 +4,7 @@
 # the bar, notifications, the launcher, the Brave Origin toolbar).
 #
 #   wallpaper.sh start    at login: the next wallpaper from the folder, or, with an empty
-#                         folder, the colors of whatever is on the screen now
+#                         folder, the Demiarch default wallpaper and its colors
 #   wallpaper.sh next     show the next wallpaper and take its colors (Super+Alt+B)
 #   wallpaper.sh screen   take the colors from a picture of the screen (Super+Alt+C)
 #   wallpaper.sh colors FILE   take the colors from one picture or video
@@ -12,11 +12,13 @@
 #
 # Wallpapers live in ~/Pictures/wallpapers (pictures, or .mp4 videos when mpvpaper is
 # installed; without it a video shows its first frame). Each one is shown once before any
-# repeats. A different folder: wallpaper.sh next /some/folder
+# repeats. A different folder: wallpaper.sh next /some/folder. The default wallpaper is
+# ~/.config/hypr/wallpapers/demiarch-default.png; your own folder is never written to.
 set -uo pipefail
 
 pictures=${XDG_PICTURES_DIR:-$HOME/Pictures}
 folder=$pictures/wallpapers
+default=${XDG_CONFIG_HOME:-$HOME/.config}/hypr/wallpapers/demiarch-default.png
 state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
 mkdir -p "$state" "$cache"
@@ -96,7 +98,10 @@ show() {
 
 next() {
   local dir=${1:-$folder} file
-  file=$(pick "$dir") || { say "No wallpapers in $dir yet. Add pictures there, then press Super+Alt+B."; return 1; }
+  if ! file=$(pick "$dir"); then
+    [[ -f $default ]] || { say "No wallpapers in $dir yet. Add pictures there, then press Super+Alt+B."; return 1; }
+    file=$default
+  fi
   colors "$file"
   show "$file"
 }
@@ -124,8 +129,12 @@ case ${1:-next} in
     if file=$(pick "$folder"); then
       colors "$file"
       show "$file"
+    elif [[ -f $default ]]; then
+      # Nothing in the folder yet: the Demiarch default wallpaper and its colors.
+      colors "$default"
+      show "$default"
     else
-      # Nothing in the folder yet: give the desktop a moment to draw, then use the screen.
+      # No default either: give the desktop a moment to draw, then use the screen.
       sleep 2
       screen
     fi ;;
@@ -134,5 +143,5 @@ case ${1:-next} in
   colors)  [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} colors FILE" >&2; exit 1; }
            colors "$2" ;;
   browser) browser ;;
-  *)       sed -n '2,16p' "$0" >&2; exit 1 ;;
+  *)       sed -n '2,17p' "$0" >&2; exit 1 ;;
 esac

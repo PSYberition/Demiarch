@@ -25,6 +25,7 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + B          hide or show the bar
   Print              screenshot (Super + Shift + S, Super + Alt + S): drag an area
   Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
+                     (empty folder: the Demiarch wallpaper)
   Super + Alt + C    take the colors from what is on the screen
   Super + /          show this list
 

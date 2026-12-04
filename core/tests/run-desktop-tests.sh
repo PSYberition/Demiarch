@@ -293,6 +293,7 @@ wallpaper_colors() {
     [[ " $(desktop_profile_modules "$name") " == *" matugen "* ]] || return 1
     links=$(desktop_profile_links "$name")
     [[ $links == *"shared/hypr/wallpaper.sh:hypr/wallpaper.sh"* ]] || return 1
+    [[ $links == *"shared/wallpapers/demiarch-default.png:hypr/wallpapers/demiarch-default.png"* ]] || return 1
   done
   [[ $(module_get matugen repo) == *matugen* && $(module_get matugen repo) == *swaybg* ]] || return 1
   links=$(module_get matugen links)
@@ -309,6 +310,10 @@ wallpaper_colors() {
   grep -q 'wallpaper.sh start' "$repo/desktops/shared/hypr/autostart.lua" \
     && grep -q '"SUPER + ALT + B".*wallpaper.sh next' "$repo/desktops/shared/hypr/binds.lua" \
     && grep -q 'source-color-index 0' "$repo/desktops/shared/hypr/wallpaper.sh" \
+    && grep -q '"SUPER + ALT + C".*wallpaper.sh screen' "$repo/desktops/shared/hypr/binds.lua" \
+    && grep -q 'hypr/wallpapers/demiarch-default.png' "$repo/desktops/shared/hypr/wallpaper.sh" \
+    && head -c 8 "$repo/desktops/shared/wallpapers/demiarch-default.png" | od -An -tx1 | grep -q '89 50 4e 47' \
+    && [[ -s $repo/desktops/shared/wallpapers/demiarch-default.svg ]] \
     && grep -q 'brave-color' "$repo/desktops/shared/matugen/config.toml" \
     && [[ -x $repo/desktops/shared/hypr/wallpaper.sh ]]
 }
@@ -355,7 +360,7 @@ check "a dry run links every file and writes the hardware layer" dry_run_links
 check "the desktops use ly instead of SDDM" ly_replaces_sddm
 check "Brave Origin is the browser, from the vetted AUR package, with no sudo rules" brave_is_the_browser
 check "the browser color helper accepts only a color and fixes loose policy folders" browser_color_helper
-check "matugen colors both desktops from the wallpaper or the screen" wallpaper_colors
+check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
 check "both desktops get PSY's plugins, standard adds title bars, all guarded" plugins_ok
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"

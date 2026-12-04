@@ -21,6 +21,7 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + 1 to 0     switch desktop;  Super + Shift + number moves the window there
   Print              screenshot (Super + Shift + S too): drag to choose an area
   Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
+                     (empty folder: the Demiarch wallpaper)
   Super + Alt + C    take the colors from what is on the screen
   Super + /          show this list
 

@@ -78,7 +78,8 @@ a launcher, a lock screen, and notifications. The desktop takes its colors
 from your wallpaper: put pictures in `~/Pictures/wallpapers` and press
 Super+Alt+B for the next one, and the borders, terminal, bar, notifications,
 launcher, and browser toolbar recolor to match. With no wallpapers yet, the
-colors come from what is on the screen (Super+Alt+C takes them again).
+Demiarch default wallpaper is shown and the colors come from it.
+Super+Alt+C takes the colors from what is on the screen instead.
 
 On the first login a terminal offers to build a few Hyprland plugins: a
 moving cursor, a focus slide, an extra border, and, on the standard desktop,
@@ -265,7 +266,10 @@ polkit prompts, and picture-in-picture. The login screen is ly, a TUI
 greeter on tty2.
 
 Colors come from matugen. `~/.config/hypr/wallpaper.sh` picks a wallpaper
-(or takes a picture of the screen), and the templates in
+from `~/Pictures/wallpapers`, falls back to the default in
+`core/desktops/shared/wallpapers/` (linked to
+`~/.config/hypr/wallpapers/demiarch-default.png`, so your own folder is
+never touched), or takes a picture of the screen, and the templates in
 `core/desktops/shared/matugen/` write Hyprland, kitty, Waybar, swaync, wofi,
 and hyprtoolkit colors. The Brave Origin toolbar color is a machine policy
 in `/etc/brave/policies/managed/color.json`, which an account cannot write.
