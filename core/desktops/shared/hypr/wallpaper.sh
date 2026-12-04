@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Wallpaper and wallpaper colors, the way berition does it: pick a wallpaper, let matugen take
+# the colors from it, and every program that follows matugen recolors (Hyprland borders, kitty,
+# the bar, notifications, the launcher, the Brave Origin toolbar).
+#
+#   wallpaper.sh start    at login: the next wallpaper from the folder, or, with an empty
+#                         folder, the colors of whatever is on the screen now
+#   wallpaper.sh next     show the next wallpaper and take its colors (Super+Alt+B)
+#   wallpaper.sh screen   take the colors from a picture of the screen (Super+Alt+C)
+#   wallpaper.sh colors FILE   take the colors from one picture or video
+#   wallpaper.sh browser  tell a running Brave Origin about a new toolbar color (matugen runs it)
+#
+# Wallpapers live in ~/Pictures/wallpapers (pictures, or .mp4 videos when mpvpaper is
+# installed; without it a video shows its first frame). Each one is shown once before any
+# repeats. A different folder: wallpaper.sh next /some/folder
+set -uo pipefail
+
+pictures=${XDG_PICTURES_DIR:-$HOME/Pictures}
+folder=$pictures/wallpapers
+state=${XDG_STATE_HOME:-$HOME/.local/state}/demiarch
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/demiarch
+mkdir -p "$state" "$cache"
+
+say() { notify-send -a Demiarch "Wallpaper" "$1" 2>/dev/null || echo "$1" >&2; }
+
+# colors FILE: one frame of FILE (a picture, or a video's first frame) through matugen.
+colors() {
+  local file=$1 frame=$cache/wallpaper-frame.jpg
+  command -v matugen >/dev/null || { say "matugen is not installed: demiarch converge adds it"; return 1; }
+  case ${file,,} in
+    *.png|*.jpg|*.jpeg|*.webp) frame=$file ;;
+    *) ffmpeg -y -loglevel error -i "$file" -vframes 1 -q:v 2 "$frame" || return 1 ;;
+  esac
+  matugen image "$frame" --source-color-index 0 >/dev/null
+}
+
+# screen: a picture of the screen under the mouse, then its colors.
+screen() {
+  local shot=$cache/screen.png
+  wait_for_monitor
+  grim "$shot" 2>/dev/null || { say "could not take a picture of the screen"; return 1; }
+  colors "$shot"
+}
+
+wait_for_monitor() {
+  for _ in {1..40}; do
+    hyprctl monitors 2>/dev/null | grep -q '^Monitor' && return 0
+    sleep 0.25
+  done
+}
+
+# pick DIR: the next wallpaper. One queue per folder; a finished round starts again, never
+# with the wallpaper shown last.
+pick() {
+  local dir=${1%/} key queue last next f
+  local -a all=()
+  shopt -s nullglob nocaseglob
+  for f in "$dir"/*.{png,jpg,jpeg,webp,mp4,webm,mkv}; do [[ -f $f ]] && all+=("$f"); done
+  shopt -u nullglob nocaseglob
+  (( ${#all[@]} )) || return 1
+  key=$(realpath "$dir" | sha256sum | cut -c1-12)
+  queue=$state/wallpapers-$key.queue last=$state/wallpapers-$key.last
+  touch "$queue"
+  # Drop files that are gone; refill when the round is over.
+  grep -sxFf <(printf '%s\n' "${all[@]}") "$queue" > "$queue.tmp" || true
+  if [[ ! -s $queue.tmp ]]; then
+    printf '%s\n' "${all[@]}" | grep -vxF -- "$(cat "$last" 2>/dev/null)" > "$queue.tmp" || true
+    [[ -s $queue.tmp ]] || printf '%s\n' "${all[@]}" > "$queue.tmp"
+  fi
+  next=$(shuf -n 1 "$queue.tmp")
+  grep -vxF -- "$next" "$queue.tmp" > "$queue" || true
+  rm -f "$queue.tmp"
+  printf '%s\n' "$next" > "$last"
+  printf '%s' "$next"
+}
+
+# show FILE: the new wallpaper starts before the old one stops, so nothing flashes.
+show() {
+  local file=$1 old
+  old=$(pgrep -x -u "$(id -u)" 'swaybg|mpvpaper' | tr '\n' ' ')
+  wait_for_monitor
+  case ${file,,} in
+    *.mp4|*.webm|*.mkv)
+      if command -v mpvpaper >/dev/null; then
+        setsid -f mpvpaper -p -o "no-audio loop" ALL "$file" >/dev/null 2>&1
+      else
+        setsid -f swaybg -m fill -i "$cache/wallpaper-frame.jpg" >/dev/null 2>&1
+      fi ;;
+    *) setsid -f swaybg -m fill -i "$file" >/dev/null 2>&1 ;;
+  esac
+  sleep 1
+  # shellcheck disable=SC2086  # a list of process ids
+  [[ -n $old ]] && kill $old 2>/dev/null
+  return 0
+}
+
+next() {
+  local dir=${1:-$folder} file
+  file=$(pick "$dir") || { say "No wallpapers in $dir yet. Add pictures there, then press Super+Alt+B."; return 1; }
+  colors "$file"
+  show "$file"
+}
+
+# browser: matugen has written the toolbar color to ~/.local/state/demiarch/brave-color. A root
+# path unit (demiarch-browser-color.path) puts it into Brave's policy; no sudo here. Once the
+# policy has it, a running Brave Origin is told to read it again.
+browser() {
+  local hex policy=/etc/brave/policies/managed/color.json
+  hex=$(head -c 64 "$state/brave-color" 2>/dev/null | tr -d '#[:space:]')
+  hex=${hex,,}
+  [[ $hex =~ ^[0-9a-f]{6}$ ]] || return 0
+  pgrep -u "$(id -u)" -f '/opt/brave-origin(-bin)?/brave' >/dev/null || return 0
+  for _ in {1..20}; do
+    grep -qi "#$hex" "$policy" 2>/dev/null && break
+    sleep 0.25
+  done
+  brave-origin --refresh-platform-policy --no-startup-window >/dev/null 2>&1 &
+  return 0
+}
+
+case ${1:-next} in
+  start)
+    mkdir -p "$folder"
+    if file=$(pick "$folder"); then
+      colors "$file"
+      show "$file"
+    else
+      # Nothing in the folder yet: give the desktop a moment to draw, then use the screen.
+      sleep 2
+      screen
+    fi ;;
+  next)    next "${2:-$folder}" ;;
+  screen)  screen ;;
+  colors)  [[ -n ${2:-} && -f $2 ]] || { echo "usage: ${0##*/} colors FILE" >&2; exit 1; }
+           colors "$2" ;;
+  browser) browser ;;
+  *)       sed -n '2,16p' "$0" >&2; exit 1 ;;
+esac

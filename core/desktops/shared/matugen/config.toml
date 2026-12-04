@@ -1,0 +1,45 @@
+# Wallpaper colors. ~/.config/hypr/wallpaper.sh hands matugen a wallpaper (or a picture of
+# the screen) and matugen writes these files from it, then pokes each program to reload.
+# The same setup as berition: Hyprland borders, the terminal, the bar, notifications, the
+# launcher, hyprtoolkit dialogs and the Brave Origin toolbar all follow the wallpaper.
+#
+# Template paths are relative to this file. Demiarch links it and the templates from its
+# toolbox; copy them here as real files to make your own changes (demiarch converge then backs
+# your copy up and puts the link back, so keep a note of what you changed).
+[config]
+
+[templates.hyprland]
+input_path = './templates/hyprland.lua'
+output_path = '~/.config/hypr/matugen/hyprland.lua'
+post_hook = 'hyprctl reload >/dev/null 2>&1 || true'
+
+[templates.hyprtoolkit]
+input_path = './templates/hyprtoolkit.conf'
+output_path = '~/.config/hypr/hyprtoolkit.conf'
+
+[templates.kitty]
+input_path = './templates/kitty.conf'
+output_path = '~/.config/kitty/matugen.conf'
+post_hook = 'pkill -USR1 -x kitty || true'
+
+[templates.waybar]
+input_path = './templates/waybar.css'
+output_path = '~/.config/waybar/colors.css'
+post_hook = 'pkill -USR2 -x waybar || true'
+
+[templates.swaync]
+input_path = './templates/swaync.css'
+output_path = '~/.config/swaync/colors.css'
+post_hook = 'swaync-client -rs >/dev/null 2>&1 || true'
+
+[templates.wofi]
+input_path = './templates/wofi.css'
+output_path = '~/.config/wofi/colors.css'
+
+# Brave Origin takes its toolbar color from a machine policy in /etc/brave/policies/managed,
+# the way Omarchy and berition do it. matugen writes the color here, and wallpaper.sh hands
+# it to the one root helper allowed to write that policy (see demiarch-browser-color).
+[templates.brave]
+input_path = './templates/brave.txt'
+output_path = '~/.local/state/demiarch/brave-color'
+post_hook = '"$HOME/.config/hypr/wallpaper.sh" browser'

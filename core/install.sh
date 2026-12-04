@@ -667,8 +667,9 @@ ${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}
     echo "    demiarch install --profile $DEMIARCH_PROFILE --yes"
     echo "    modules: $(desktop_profile_modules "$DEMIARCH_PROFILE")" \
       | fold -s -w 92 | sed '2,$ s/^/    /'
-    echo "    Every package comes from the official repositories; nothing is built from the AUR."
-    echo "    Hyprland layers: hyprland visuals input binds mode rules autostart (.lua)"
+    echo "    Official repositories, plus vetted AUR packages (packages/aur-vetted.list: brave-origin-bin)."
+    echo "    Hyprland plugins are built with hyprpm at the first login (it asks for your password)."
+    echo "    Hyprland layers: hyprland visuals input binds mode rules plugins autostart (.lua)"
     echo "    hardware layer: generated from the detected monitors and graphics"
     if (( ! PROFILE_WAS_SET )); then
       echo "    A real install asks which desktop. This dry run assumes the standard one."
@@ -892,8 +893,9 @@ arch-chroot /mnt passwd -l root >/dev/null
 # itself it still refuses.
 if [[ $DEMIARCH_PROFILE != none ]]; then
   log "Installing the desktop"
-  # Every desktop package is in the official repositories, so nothing is built from the
-  # AUR and no AUR switch is passed.
+  # Official packages, plus the vetted AUR packages in packages/aur-vetted.list, which build
+  # without a question while their maintainer is the one vetted. Any other AUR package would
+  # be asked about, and no AUR switch is passed, so nothing unvetted builds here.
   arch-chroot /mnt env \
     DEMIARCH_USER="$DEMIARCH_USER" \
     DEMIARCH_KEYMAP="$DEMIARCH_KEYMAP" \

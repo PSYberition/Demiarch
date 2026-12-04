@@ -1,0 +1,59 @@
+#!/bin/bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# demiarch-browser-color USER
+#
+# Puts USER's wallpaper color into Brave's machine policy, so the Brave Origin toolbar follows
+# the wallpaper (the way Omarchy and berition color Chromium browsers). Run as root by
+# demiarch-browser-color.service whenever matugen rewrites
+# ~USER/.local/state/demiarch/brave-color. There is no sudo rule for it: nobody runs it by hand.
+#
+# Careful with what the account controls:
+#   - the color file is read *as USER* (runuser), so a link to a file only root may read
+#     gives nothing, and at most 64 bytes are read;
+#   - only six hex digits are accepted, and the JSON is written by this script, never copied;
+#   - /etc/brave, /etc/brave/policies and /etc/brave/policies/managed are put back to root
+#     0755 real directories (a link or a loose mode there is replaced), and color.json is
+#     written to a temporary file in that directory and renamed over, root 0644.
+# DEMIARCH_DESTDIR puts /etc under another directory (the tests use it).
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+umask 022
+PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+root=${DEMIARCH_DESTDIR:-}
+
+user=${1:-}
+[[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { echo "usage: demiarch-browser-color USER" >&2; exit 2; }
+home=$(getent passwd "$user" | cut -d: -f6)
+[[ -n $home && -d $home ]] || { echo "there is no account named $user" >&2; exit 2; }
+file=$home/.local/state/demiarch/brave-color
+
+if (( EUID == 0 )); then
+  raw=$(runuser -u "$user" -- head -c 64 -- "$file" 2>/dev/null) || exit 0
+else
+  raw=$(head -c 64 -- "$file" 2>/dev/null) || exit 0
+fi
+hex=${raw//[[:space:]]/}
+hex=${hex#\#}
+if [[ ! $hex =~ ^[0-9a-fA-F]{6}$ ]]; then
+  echo "ignoring $file: not a color of six hex digits" >&2
+  exit 1
+fi
+hex=${hex,,}
+
+for dir in "$root/etc/brave" "$root/etc/brave/policies" "$root/etc/brave/policies/managed"; do
+  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then rm -rf -- "$dir"; fi
+  mkdir -p -- "$dir"
+  chmod 0755 -- "$dir"
+  (( EUID == 0 )) && chown root:root -- "$dir"
+done
+
+dest=$root/etc/brave/policies/managed/color.json
+json='{"BrowserThemeColor": "#'"$hex"'", "BrowserColorScheme": "device"}'
+if [[ -f $dest && ! -L $dest && $(<"$dest") == "$json" ]]; then exit 0; fi
+tmp=$(mktemp "$root/etc/brave/policies/managed/.color.json.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' "$json" > "$tmp"
+chmod 0644 -- "$tmp"
+(( EUID == 0 )) && chown root:root -- "$tmp"
+mv -fT -- "$tmp" "$dest"
+trap - EXIT

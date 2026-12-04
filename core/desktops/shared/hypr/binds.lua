@@ -9,7 +9,7 @@ local term = "kitty"
 hl.bind("SUPER + SPACE", hl.dsp.exec_cmd("wofi --show drun"))
 hl.bind("SUPER + T", hl.dsp.exec_cmd(term))
 hl.bind("SUPER + Return", hl.dsp.exec_cmd(term))
-hl.bind("SUPER + W", hl.dsp.exec_cmd("firefox"))
+hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window"))
 hl.bind("SUPER + A", hl.dsp.exec_cmd("pavucontrol"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("swaync-client -t -sw"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle"))
@@ -36,6 +36,11 @@ end
 hl.bind("Print", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + SHIFT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
 hl.bind("SUPER + ALT + S", hl.dsp.exec_cmd(hypr .. "screenshot.sh"))
+
+-- Wallpaper (berition's Super+Alt+B): the next one from ~/Pictures/wallpapers, and the
+-- desktop recolors to match. Super+Alt+C takes the colors from what is on the screen.
+hl.bind("SUPER + ALT + B", hl.dsp.exec_cmd(hypr .. "wallpaper.sh next"))
+hl.bind("SUPER + ALT + C", hl.dsp.exec_cmd(hypr .. "wallpaper.sh screen"))
 
 -- Sound, brightness and media keys work even on the lock screen.
 local held = { locked = true, repeating = true }

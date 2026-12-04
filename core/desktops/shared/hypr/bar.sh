@@ -18,6 +18,10 @@ running() { pgrep -x -u "$(id -u)" waybar >/dev/null; }
 start() {
   command -v waybar >/dev/null || { echo "waybar is not installed" >&2; return 1; }
   running && return 0
+  # style.css imports the wallpaper colors; without the file Waybar would refuse the style.
+  local colors=${XDG_CONFIG_HOME:-$HOME/.config}/waybar/colors.css default
+  default=$(dirname "$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/waybar/style.css")")/colors.css
+  [[ -e $colors || ! -f $default ]] || cp "$default" "$colors"
   rm -f "$state_file"
   waybar >/dev/null 2>&1 &
   disown

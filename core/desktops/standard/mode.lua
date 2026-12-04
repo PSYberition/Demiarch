@@ -60,3 +60,35 @@ hl.on("window.active", restore)
 hl.on("hyprland.start", function()
   hl.exec_cmd([[sh -c 'sleep 2; notify-send Demiarch "Click Apps or press Super+Space to open programs. Super+/ lists the keys."']])
 end)
+
+-- Title bars (the hyprbars plugin, which hyprpm builds; see plugins.lua). Each window gets a
+-- bar with its title and minimize, maximize and close buttons on the right, like Windows.
+-- Double-click a bar to maximize. Colors follow the wallpaper, like the borders.
+if hl.get_config("plugin.hyprbars.bar_height") ~= nil then
+  hl.config({ plugin = { hyprbars = {
+    enabled = true,
+    bar_height = 28,
+    bar_color = m_surface_container or "rgba(1f1f25ff)",
+    col = { text = m_on_surface or "rgba(e4e1e9ff)" },
+    bar_text_font = "Noto Sans",
+    bar_text_size = 11,
+    bar_text_align = "left",
+    bar_padding = 10,
+    bar_button_padding = 8,
+    bar_precedence_over_border = true,
+    on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']],
+  } } })
+  -- Buttons are added right to left: close, maximize, minimize.
+  local fg = m_on_surface or "rgba(e4e1e9ff)"
+  hl.plugin.hyprbars.add_button({ bg_color = m_error or "rgba(ffb4abff)", fg_color = m_on_error or "rgba(690005ff)",
+    size = 14, icon = "✕", action = [[hyprctl dispatch 'hl.dsp.window.close()']] })
+  hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+    size = 14, icon = "□",
+    action = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ action = "toggle", mode = "maximized" })']] })
+  hl.plugin.hyprbars.add_button({ bg_color = m_surface_container_highest or "rgba(35343aff)", fg_color = fg,
+    size = 14, icon = "–",
+    action = [[hyprctl dispatch 'hl.dsp.window.move({ workspace = "special:minimized", follow = false })']] })
+  -- No bar on games or Picture-in-Picture.
+  hl.window_rule({ name = "standard-no-bar-games", match = { tag = "game" }, ["hyprbars:no_bar"] = true })
+  hl.window_rule({ name = "standard-no-bar-pip", match = { title = "^Picture-in-Picture$" }, ["hyprbars:no_bar"] = true })
+end

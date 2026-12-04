@@ -1,11 +1,19 @@
--- Visuals: PSY's look from berition. Lavender to pink gradient borders, 8/16 gaps,
--- rounded corners with a soft squircle, unfocused windows slightly see-through.
+-- Visuals: PSY's look from berition. Gradient borders, 8/16 gaps, rounded corners with a
+-- soft squircle, unfocused windows slightly see-through.
+--
+-- The colors follow the wallpaper. ~/.config/hypr/wallpaper.sh has matugen write
+-- ~/.config/hypr/matugen/hyprland.lua (every color as a global m_<name>), then reloads
+-- Hyprland. Until it first runs, the borders are berition's lavender and pink.
+
+local home = os.getenv("HOME") or ""
+local matugen = home .. "/.config/hypr/matugen/hyprland.lua"
+pcall(dofile, matugen)   -- missing until matugen first runs; the fallbacks below cover it
 
 local palette = {
-  primary = "rgba(c1c1ffff)",     -- lavender
-  tertiary = "rgba(e9b9d3ff)",    -- pink
-  on_primary = "rgba(292a60ff)",
-  on_tertiary = "rgba(46263aff)",
+  primary = m_primary or "rgba(c1c1ffff)",         -- lavender
+  tertiary = m_tertiary or "rgba(e9b9d3ff)",       -- pink
+  on_primary = m_on_primary or "rgba(292a60ff)",
+  on_tertiary = m_on_tertiary or "rgba(46263aff)",
 }
 
 hl.env("XCURSOR_THEME", "Adwaita")

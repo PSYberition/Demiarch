@@ -73,9 +73,18 @@ The installer offers three options:
   keyboard, with a bar along the top. Super+B hides or shows the bar.
 - **No desktop** — the base system only, with a text login.
 
-Both desktops include a terminal, a browser, a file manager, a launcher, a
-lock screen, and notifications. Every package in a default install comes
-from the official Arch repositories; nothing is built from the AUR.
+Both desktops include a terminal, the Brave Origin browser, a file manager,
+a launcher, a lock screen, and notifications. The desktop takes its colors
+from your wallpaper: put pictures in `~/Pictures/wallpapers` and press
+Super+Alt+B for the next one, and the borders, terminal, bar, notifications,
+launcher, and browser toolbar recolor to match. With no wallpapers yet, the
+colors come from what is on the screen (Super+Alt+C takes them again).
+
+On the first login a terminal offers to build a few Hyprland plugins: a
+moving cursor, a focus slide, an extra border, and, on the standard desktop,
+title bars with minimize, maximize, and close. It asks for your password
+once. Skip it and everything still works; you can build them any time with
+`~/.config/hypr/plugins.sh build`.
 
 ## After install
 
@@ -199,8 +208,8 @@ Built tools:
   upgrade. A git checkout of the repo is fast-forwarded instead of
   replaced.
 - `demiarch converge` — make this machine match its toolbox. It installs
-  any new official-repo packages the desktop's modules list, enables
-  services, relinks desktop config, and rewrites the system files Demiarch
+  any new packages the desktop's modules list (official, plus vetted
+  AUR), enables services, relinks desktop config, and rewrites the system files Demiarch
   owns (the login screen, the session). Files that already match are left
   alone, so a second run changes nothing. A file that differs, such as one
   edited by hand, is moved to `~/.local/state/demiarch/backups/<time>/` or
@@ -211,7 +220,8 @@ Built tools:
 - `demiarch install` — install modules from `core/packages/`, or a plain
   package when no module exists. Official packages first; the AUR only
   when a name is not in the official repositories, and only after you
-  confirm (`--yes` never builds from the AUR; `--yes-aur` does).
+  confirm (`--yes` never builds from the AUR; `--yes-aur` does). The one
+  exception is the short list of vetted AUR packages (below).
   `--profile` installs a desktop. `--list` and `--dry-run` are available.
   It refuses to run on the live ISO, where installed packages would be
   lost on reboot.
@@ -248,11 +258,43 @@ The installer follows the Arch Wiki installation guide for a UEFI machine:
 
 Desktop sessions are Hyprland, configured in Lua (the current compositor
 reads Lua only). The entry file `~/.config/hypr/hyprland.lua` loads
-hardware, visuals, input, binds, the profile's mode, window rules, and
-autostart. The hardware layer is generated on the machine and is not
+hardware, visuals, input, binds, the profile's mode, window rules, plugin
+settings, and autostart. The hardware layer is generated on the machine and is not
 committed. Shared window rules cover games, Steam popups, file pickers,
 polkit prompts, and picture-in-picture. The login screen is ly, a TUI
-greeter on tty2. There are no Hyprland plugins.
+greeter on tty2.
+
+Colors come from matugen. `~/.config/hypr/wallpaper.sh` picks a wallpaper
+(or takes a picture of the screen), and the templates in
+`core/desktops/shared/matugen/` write Hyprland, kitty, Waybar, swaync, wofi,
+and hyprtoolkit colors. The Brave Origin toolbar color is a machine policy
+in `/etc/brave/policies/managed/color.json`, which an account cannot write.
+matugen writes the color to `~/.local/state/demiarch/brave-color`, and a
+root path unit (`demiarch-browser-color.path`) reads it as that account,
+accepts only six hex digits, and writes the policy as root (0644, in root
+0755 folders). No sudo rule is involved.
+
+Hyprland plugins (dynamic cursors, hyprfocus, borders-plus-plus, and
+hyprbars on the standard desktop) are built on the machine by hyprpm.
+hyprpm builds as you and asks sudo for your own password, and Demiarch adds
+no passwordless rule for it. So `demiarch update` builds or rebuilds them
+at the terminal, and after the USB install the first login offers it. Their
+settings in `plugins.lua` and the standard `mode.lua` only apply when the
+plugin is loaded, so a machine without them has a working desktop. After a
+Hyprland upgrade, `demiarch update` rebuilds them.
+
+### The AUR, on purpose
+
+The AUR is a big part of what makes Arch useful, so Demiarch uses it, but
+deliberately. Packages from the official repositories come first. A few AUR
+packages someone has read are listed in `core/packages/aur-vetted.list`
+with their maintainer and the reason they were trusted; today that is only
+`brave-origin-bin`, which Brave maintains and which repackages Brave's
+official release. Vetted packages build without a question, but only while
+the AUR still names the vetted maintainer; if it changes, Demiarch asks
+like for any other AUR package. `demiarch update` rebuilds vetted packages
+when the AUR has a newer version, since `pacman -Syu` never touches AUR
+packages. Anything else from the AUR is always asked about first.
 
 Package modules live in `core/packages/` as small `key=value` files
 (repository or AUR packages, services, links, setup). `demiarch install`

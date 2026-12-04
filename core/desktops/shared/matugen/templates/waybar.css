@@ -1,0 +1,8 @@
+/* Wallpaper colors for the bar, written by matugen. style.css imports this file. */
+@define-color surface {{colors.surface.default.hex}};
+@define-color container {{colors.surface_container.default.hex}};
+@define-color text {{colors.on_surface.default.hex}};
+@define-color muted {{colors.outline.default.hex}};
+@define-color primary {{colors.primary.default.hex}};
+@define-color tertiary {{colors.tertiary.default.hex}};
+@define-color urgent {{colors.error.default.hex}};

@@ -79,6 +79,7 @@ run() {
   local rc=0
   env PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER=alex \
     DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_TOOLBOX_DIR="$TOOLBOX" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_AUR_RPC="file://$work/no-aur" \
     DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
     DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
     "$TOOLBOX/bin/demiarch" "$@" > "$FAKE/out" 2>&1 < /dev/null || rc=$?
@@ -128,7 +129,7 @@ converge_second_run_is_quiet() {
   ! grep -q '^systemctl enable\|^systemctl disable\|^cmp' "$FAKE/calls" || return 1
   out_has 'config already up to date' || return 1
   ! out_has '^linked \|^wrote ' || return 1
-  [[ ! -d $FAKE/root/var/lib/demiarch/backups && ! -d $FAKE/home/alex/.local/state ]]
+  [[ ! -d $FAKE/root/var/lib/demiarch/backups && ! -d $FAKE/home/alex/.local/state/demiarch/backups ]]
 }
 
 converge_backs_up_what_differs() {
@@ -253,6 +254,7 @@ update_from_a_download_fixes_an_old_install() {
   local rc=0
   env PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER=alex \
     DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_TOOLBOX_DIR="$TOOLBOX" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_AUR_RPC="file://$work/no-aur" \
     DEMIARCH_REPO_URL="$remote" DEMIARCH_UPDATE_TARBALL_URL="file://$work/remote.tar.gz" \
     NO_COLOR=1 "$unpacked/core/bin/demiarch" update --no-pacman --no-converge \
     > "$FAKE/out" 2>&1 < /dev/null || rc=$?

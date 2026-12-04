@@ -1,7 +1,11 @@
-/* Demiarch launcher, in the berition palette. */
+/* Demiarch launcher. The colors come from the wallpaper: matugen writes colors.css next to
+   this file (~/.config/wofi/colors.css); until it first runs, colors.css holds PSY's berition
+   palette. */
+@import "colors.css";
+
 window {
-  background-color: rgba(19, 19, 24, 0.94);
-  border: 2px solid #c1c1ff;
+  background-color: alpha(@surface, 0.94);
+  border: 2px solid @primary;
   border-radius: 10px;
   font-family: "JetBrainsMono Nerd Font", "Noto Sans", sans-serif;
   font-size: 15px;
@@ -11,10 +15,10 @@ window {
   padding: 8px 12px;
   border: none;
   border-radius: 7px;
-  background-color: #1f1f25;
-  color: #e4e1e9;
+  background-color: @container;
+  color: @text;
 }
 #inner-box, #outer-box, #scroll { margin: 4px 8px; }
-#entry { padding: 6px 10px; border-radius: 7px; color: #e4e1e9; }
-#entry:selected { background: linear-gradient(45deg, rgba(193, 193, 255, 0.3), rgba(233, 185, 211, 0.3)); }
+#entry { padding: 6px 10px; border-radius: 7px; color: @text; }
+#entry:selected { background: linear-gradient(45deg, alpha(@primary, 0.3), alpha(@tertiary, 0.3)); }
 #text:selected { color: #ffffff; }

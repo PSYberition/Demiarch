@@ -4,7 +4,7 @@ The Windows key is called Super. Hold it, then tap the other key.
 
   Super + Space      open the list of programs (Super + R does the same)
   Super + T          terminal (Super + Enter too)
-  Super + W          web browser
+  Super + W          web browser (Brave Origin)
   Super + D          file manager
   Super + A          sound settings
   Super + N          notifications
@@ -24,6 +24,8 @@ The Windows key is called Super. Hold it, then tap the other key.
   Super + Escape     lock, log out, restart or shut down
   Super + B          hide or show the bar
   Print              screenshot (Super + Shift + S, Super + Alt + S): drag an area
+  Super + Alt + B    next wallpaper from Pictures/wallpapers; the colors follow it
+  Super + Alt + C    take the colors from what is on the screen
   Super + /          show this list
 
 Mouse: hold Super and drag to move a window, or drag with the right button to resize.

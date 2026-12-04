@@ -1,28 +1,4 @@
-/* Demiarch notifications, in the berition palette. Builds on swaync's default style. */
-@define-color cc-bg rgba(19, 19, 24, 0.92);
-@define-color noti-bg rgba(31, 31, 37, 0.95);
-@define-color noti-bg-hover rgba(48, 48, 58, 0.95);
-@define-color noti-border-color rgba(193, 193, 255, 0.35);
-@define-color text-color #e4e1e9;
-@define-color accent #c1c1ff;
-@define-color accent-2 #e9b9d3;
-
-* { font-family: "JetBrainsMono Nerd Font", "Noto Sans", sans-serif; }
-
-.notification-row .notification-background .notification,
-.control-center {
-  background: @cc-bg;
-  border: 2px solid @noti-border-color;
-  border-radius: 10px;
-  color: @text-color;
-}
-
-.notification-row .notification-background .notification { background: @noti-bg; }
-.notification-row .notification-background .notification:hover { background: @noti-bg-hover; }
-
-.widget-title > button,
-.widget-dnd > switch:checked {
-  background: linear-gradient(45deg, @accent, @accent-2);
-  color: #131318;
-  border-radius: 7px;
-}
+/* Demiarch notifications. Builds on swaync's default style. The colors come from the
+   wallpaper: matugen writes colors.css next to this file (~/.config/swaync/colors.css); until it
+   first runs, colors.css holds PSY's berition palette. */
+@import "colors.css";

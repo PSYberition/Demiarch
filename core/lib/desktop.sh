@@ -472,3 +472,170 @@ desktop_user_dirs() {
     xdg-user-dirs-update || warn "could not create the default home folders"
   fi
 }
+
+# ──────────────────────────────────────────────────────────────────────────── brave origin ──
+# browser_brave_origin_setup: what the brave-origin module runs after brave-origin-bin is in.
+#   - the toolbar color watcher: matugen writes ~/.local/state/demiarch/brave-color, a root
+#     path unit notices, and demiarch-browser-color puts it into /etc/brave/policies/managed
+#     (root 0755 folders, root 0644 color.json). No sudo rule, nothing the account can write.
+#   - a starting color, and on NVIDIA berition's flag against black fullscreen video.
+#   - Brave Origin as the default browser, unless the account already picked another one.
+browser_brave_origin_setup() {
+  local user home group dest=$DEMIARCH_DESTDIR unit
+  user=$(config_user)
+  home=$(config_home "$user")
+  managed_file "$DEMIARCH_ROOT/packages/browser/demiarch-browser-color" \
+    "$dest/usr/local/sbin/demiarch-browser-color" 755
+  managed_text "$dest/etc/systemd/system/demiarch-browser-color.service" 644 <<EOF2
+[Unit]
+Description=Brave Origin toolbar color from $user's wallpaper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/demiarch-browser-color $user
+ProtectSystem=strict
+ReadWritePaths=-/etc/brave
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+EOF2
+  managed_text "$dest/etc/systemd/system/demiarch-browser-color.path" 644 <<EOF2
+[Unit]
+Description=Watch $user's wallpaper color for Brave Origin
+
+[Path]
+PathChanged=$home/.local/state/demiarch/brave-color
+Unit=demiarch-browser-color.service
+
+[Install]
+WantedBy=multi-user.target
+EOF2
+
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would set up the Brave policy folders, the starting color and the default browser"
+    enable_services demiarch-browser-color.path
+    return 0
+  fi
+
+  # The policy folders, root 0755, before the path unit's sandbox needs them to exist.
+  local dir
+  for dir in "$dest/etc/brave" "$dest/etc/brave/policies" "$dest/etc/brave/policies/managed"; do
+    if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then as_root rm -rf -- "$dir"; fi
+    as_root install -d -m 0755 "$dir"
+    as_root chmod 0755 "$dir"
+    [[ $EUID -eq 0 ]] && chown root:root "$dir"
+  done
+  if [[ ! -f $dest/etc/brave/policies/managed/color.json ]]; then
+    printf '{"BrowserThemeColor": "#131318", "BrowserColorScheme": "device"}\n' \
+      | managed_text "$dest/etc/brave/policies/managed/color.json" 644
+  fi
+
+  ensure_user_dir "$home/.local/state/demiarch"
+  as_root systemctl daemon-reload 2>/dev/null || true
+  enable_services demiarch-browser-color.path
+  # On a running system (not the installer's chroot), start watching now.
+  if [[ -d /run/systemd/system ]] && ! systemd-detect-virt -q --chroot 2>/dev/null; then
+    as_root systemctl start demiarch-browser-color.path 2>/dev/null || true
+  fi
+
+  # berition: Chromium on NVIDIA can go black in real fullscreen through Wayland color
+  # management. The AUR launcher reads its flags from this file.
+  hardware_ensure
+  if [[ -n $HW_NVIDIA_DRIVER && ! -e $home/.config/brave-origin-flags.conf ]]; then
+    ensure_user_dir "$home/.config"
+    printf '# Brave Origin flags, one per line. On NVIDIA, Wayland color management can make\n# real fullscreen go black (hyprwm/Hyprland#12120).\n--disable-features=WaylandWpColorManagerV1\n' \
+      > "$home/.config/brave-origin-flags.conf"
+    if [[ $EUID -eq 0 ]]; then group=$(id -gn "$user"); chown "$user:$group" "$home/.config/brave-origin-flags.conf"; fi
+  fi
+
+  # The default browser, unless the account chose one that is not Firefox.
+  command -v xdg-mime >/dev/null || return 0
+  local current
+  current=$(desktop_as_user xdg-mime query default x-scheme-handler/https 2>/dev/null || true)
+  if [[ -z $current || $current == firefox.desktop ]]; then
+    for unit in x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml; do
+      desktop_as_user xdg-mime default brave-origin.desktop "$unit" || true
+    done
+    echo "Brave Origin is the default browser"
+  fi
+}
+
+# desktop_as_user COMMAND...: run a command as the config account, with its HOME.
+desktop_as_user() {
+  local user home
+  if [[ $EUID -ne 0 ]]; then "$@"; return; fi
+  user=$(config_user); home=$(config_home "$user")
+  runuser -u "$user" -- env HOME="$home" USER="$user" XDG_CONFIG_HOME="$home/.config" "$@"
+}
+
+# ───────────────────────────────────────────────────────────────────────── wallpaper colors ──
+# desktop_colors_setup: what the matugen module runs. The color files matugen rewrites are the
+# account's own (real files, not links into the toolbox), so the first copy comes from the
+# toolbox here, berition's palette, and only when there is none yet.
+desktop_colors_setup() {
+  local user home pair src dst
+  user=$(config_user)
+  home=$(config_home "$user")
+  for pair in waybar/colors.css swaync/colors.css wofi/colors.css; do
+    src=$DEMIARCH_ROOT/desktops/shared/$pair dst=$home/.config/$pair
+    [[ -e $dst ]] && continue
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write the first $dst"; continue; fi
+    ensure_user_dir "$(dirname "$dst")"
+    install -m 644 "$src" "$dst"
+    [[ $EUID -eq 0 ]] && chown "$user:$(id -gn "$user")" "$dst"
+  done
+  # kitty reads the wallpaper colors through an include; a kitty.conf of your own is left alone.
+  dst=$home/.config/kitty/kitty.conf
+  if [[ ! -e $dst ]]; then
+    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would write $dst"
+    else
+      ensure_user_dir "$(dirname "$dst")"
+      printf '# kitty settings. The colors follow the wallpaper (matugen writes matugen.conf).\ninclude matugen.conf\n' > "$dst"
+      [[ $EUID -eq 0 ]] && chown "$user:$(id -gn "$user")" "$dst"
+    fi
+  elif ! grep -q 'include[[:space:]]\+matugen.conf' "$dst"; then
+    echo "your kitty.conf has no 'include matugen.conf' line, so kitty keeps its own colors"
+  fi
+  if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then
+    ensure_user_dir "${XDG_PICTURES_DIR:-$home/Pictures}/wallpapers"
+    ensure_user_dir "$home/.local/state/demiarch"
+  fi
+}
+
+# ────────────────────────────────────────────────────────────────────────── hyprland plugins ──
+# desktop_plugins_setup: what the hyprland-plugins module runs once hyprpm and the build
+# tools are in. hyprpm builds plugins as the account and asks sudo (the account's own
+# password) to put them under /var/cache/hyprpm. Demiarch adds no sudo rule for that, so:
+#   - demiarch update / converge at a terminal builds them there and then; sudo asks for your
+#     password if it has to;
+#   - the USB install (no person at a terminal) leaves it to the first login, where a
+#     terminal opens, says what it is about to do and asks for the password
+#     (~/.config/hypr/plugins.sh login, from autostart.lua).
+# Until they are built the desktop works the same, just without them: plugins.lua and the
+# standard title bars only apply their settings when the plugin is loaded.
+desktop_plugins_setup() {
+  local profile script user home rt
+  profile=$(desktop_profile_name "${DEMIARCH_PROFILE:-standard}")
+  [[ $profile == none ]] && return 0
+  script=$DEMIARCH_ROOT/desktops/shared/hypr/plugins.sh
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    echo "would build the Hyprland plugins for the $profile desktop with hyprpm (at a terminal now, else at the first login)"
+    return 0
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    "$script" build "$profile" || warn "the Hyprland plugins did not build; run ~/.config/hypr/plugins.sh build"
+    return 0
+  fi
+  if [[ ! -t 0 || ! -t 1 ]] || systemd-detect-virt -q --chroot 2>/dev/null; then
+    echo "the Hyprland plugins are built at the first login (it asks for your password once)"
+    return 0
+  fi
+  user=$(config_user); home=$(config_home "$user")
+  rt=/run/user/$(id -u "$user")
+  [[ -d $rt ]] || rt=''
+  log "Building the Hyprland plugins as $user (sudo may ask for $user's password)"
+  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" ${rt:+XDG_RUNTIME_DIR="$rt"} \
+    PATH="/usr/local/bin:/usr/bin" "$script" build "$profile" \
+    || warn "the Hyprland plugins did not build; they are offered again at the next login"
+}
