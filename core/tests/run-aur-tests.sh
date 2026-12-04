@@ -44,9 +44,31 @@ aur_rpc_get() {
     'info?arg[]=foo-git')   echo '{"results":[{"Name":"foo-core-git","NumVotes":1,"PackageBase":"foo-git"}]}' ;;
     'search/libfoo?by=provides'|'search/libfoo-extra?by=provides')
                             echo '{"results":[{"Name":"foo-core-git","NumVotes":1,"PackageBase":"foo-git"}]}' ;;
+    'info?arg[]=brave-origin-bin')
+      if [[ -n ${TAKEN_OVER:-} ]]; then
+        echo '{"results":[{"Maintainer":"someone-else","Name":"brave-origin-bin","PackageBase":"brave-origin-bin","Version":"1:1.100.62-1"}]}'
+      else
+        echo '{"results":[{"Maintainer":"brave","Name":"brave-origin-bin","PackageBase":"brave-origin-bin","Version":"1:1.100.62-1"}]}'
+      fi ;;
     info*|search*)          cat "$fixtures/empty.json" ;;
     *) echo "unexpected RPC request: $1" >&2; return 1 ;;
   esac
+}
+
+# ── vetted AUR packages ──
+vetted_list_is_read()        { [[ $(aur_vetted_maintainer brave-origin-bin) == brave ]] && ! aur_vetted_maintainer firefox; }
+vetted_while_maintainer_matches() { aur_vetted brave-origin-bin 2>/dev/null; }
+not_vetted_after_a_takeover() { ! TAKEN_OVER=1 aur_vetted brave-origin-bin 2>/dev/null; }
+unlisted_is_never_vetted()   { ! aur_vetted brave-origin-bin some-other-package 2>/dev/null; }
+vetted_upgrade_seen() {
+  local out
+  out=$(pacman() { echo "brave-origin-bin 1:1.100.59-1"; }
+        vercmp() { [[ $1 == "$2" ]] && echo 0 || echo 1; }
+        DEMIARCH_DRY_RUN=1 aur_vetted_upgrade brave-origin-bin)
+  [[ $out == *"would rebuild from the AUR (newer version): brave-origin-bin"* ]]
+}
+every_vetted_entry_has_a_reason() {
+  awk '!/^[[:space:]]*(#|$)/ { if (NF < 3) bad = 1 } END { exit bad }' "$DEMIARCH_ROOT/packages/aur-vetted.list"
 }
 
 # ── resolving names ──
@@ -142,6 +164,12 @@ else
   check "install: asking for something already built builds nothing" rebuild_is_skipped
 fi
 
+check "the vetted AUR list names brave-origin-bin and its maintainer" vetted_list_is_read
+check "a vetted package builds without asking while the AUR names the same maintainer" vetted_while_maintainer_matches
+check "a vetted package whose maintainer changed is asked about again" not_vetted_after_a_takeover
+check "a list with an unvetted package is asked about" unlisted_is_never_vetted
+check "update notices a newer version of a vetted package" vetted_upgrade_seen
+check "every vetted package says why it was trusted" every_vetted_entry_has_a_reason
 check "an exact AUR name resolves to its own PackageBase" base_of_an_exact_name
 check "libastal is not a package, so the provider libastal-git is used" virtual_name_uses_provider
 check "info finds nothing for a name that is only provided" virtual_name_has_no_package

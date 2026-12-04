@@ -8,7 +8,8 @@
 #   title="Fonts"                      name shown in the menu
 #   description="One line about it"    shown beside the name
 #   repo="pkg1 pkg2"                   packages from the official repositories
-#   aur="pkg3"                         packages built from the AUR (asked about first)
+#   aur="pkg3"                         packages built from the AUR (asked about first, unless
+#                                      packages/aur-vetted.list lists them)
 #   depends="other"                    other modules to install first
 #   services="foo.service"             system services to enable
 #   user_services="bar.socket"         services for the account, enabled at login
@@ -306,6 +307,74 @@ repo_has() {
     || pacman -Sp --noconfirm -- "$1" </dev/null >/dev/null 2>&1
 }
 
+# ──────────────────────────────────────────────────────────────────────────── vetted AUR ──
+# core/packages/aur-vetted.list lists AUR packages someone has read, with their maintainer.
+# They are built without asking, but only while the AUR still names that maintainer.
+
+# aur_vetted_maintainer NAME: the maintainer the vetted list expects, or fail when unlisted.
+aur_vetted_maintainer() {
+  local file=$DEMIARCH_PACKAGES_DIR/aur-vetted.list
+  [[ -f $file ]] || return 1
+  awk -v n="$1" '!/^[[:space:]]*(#|$)/ && $1 == n { print $2; found = 1; exit } END { exit !found }' "$file"
+}
+
+# aur_rpc_field NAME FIELD: one plain field (Maintainer, Version) of an AUR package.
+aur_rpc_field() {
+  aur_rpc_get "info?arg[]=$(aur_urlencode "$1")" \
+    | grep -oE "\"$2\":(\"([^\"\\\\]|\\\\.)*\"|null)" | sed -n 1p \
+    | sed -E 's/^"[A-Za-z]+"://; s/^null$//; s/^"//; s/"$//'
+}
+
+# aur_vetted PACKAGE...: true when every package is on the vetted list and the AUR still
+# names the same maintainer. Says which one failed the check.
+aur_vetted() {
+  local pkg want have
+  (( $# )) || return 1
+  for pkg in "$@"; do
+    want=$(aur_vetted_maintainer "$pkg") || return 1
+    have=$(aur_rpc_field "$pkg" Maintainer 2>/dev/null || true)
+    if [[ $have != "$want" ]]; then
+      warn "$pkg is vetted as maintained by '$want', but the AUR now says '${have:-nobody}'; asking instead"
+      return 1
+    fi
+  done
+}
+
+# aur_vetted_install PACKAGE...: build vetted packages with no questions. A failed build is
+# reported and the rest of the install carries on (each build runs in a subshell, so a
+# failure inside it cannot end this run).
+aur_vetted_install() {
+  local pkg rc=0
+  for pkg in "$@"; do
+    if ! ( DEMIARCH_ASSUME_AUR=1 aur_install "$pkg" ); then
+      warn "could not build $pkg from the AUR; demiarch converge tries again"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+# aur_vetted_upgrade PACKAGE...: rebuild installed vetted packages the AUR has a newer
+# version of. pacman -Syu never upgrades AUR packages, so demiarch update does it here.
+aur_vetted_upgrade() {
+  local pkg have want
+  local -a newer=()
+  for pkg in "$@"; do
+    aur_vetted_maintainer "$pkg" >/dev/null || continue
+    have=$(pacman -Q -- "$pkg" 2>/dev/null | awk '{ print $2 }') || continue
+    [[ -n $have ]] || continue
+    want=$(aur_rpc_field "$pkg" Version 2>/dev/null || true)
+    [[ -n $want && $(vercmp "$want" "$have" 2>/dev/null || echo 0) -gt 0 ]] && newer+=("$pkg")
+  done
+  (( ${#newer[@]} )) || return 0
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf 'would rebuild from the AUR (newer version): %s\n' "${newer[*]}"
+    return 0
+  fi
+  aur_vetted "${newer[@]}" || { warn "not upgrading ${newer[*]}"; return 0; }
+  aur_vetted_install "${newer[@]}"
+}
+
 # aur_warning PACKAGE...: say plainly what AUR packages are, and ask before going on.
 aur_warning() {
   printf '\n%sAUR packages%s are built from build scripts written by other people. Arch does not\n' "$C_YELLOW$C_BOLD" "$C_RESET"
@@ -478,12 +547,20 @@ module_install() {
     [[ $multilib == yes || $gpu32 == yes ]] && ensure_multilib
     repo_install "${need_repo[@]}"
     if (( ${#need_aur[@]} )); then
-      if aur_warning "${need_aur[@]}"; then
-        local p; for p in "${need_aur[@]}"; do aur_install "$p"; done
+      if aur_vetted "${need_aur[@]}"; then
+        log "Building from the AUR (vetted, see packages/aur-vetted.list): ${need_aur[*]}"
+        aur_vetted_install "${need_aur[@]}" || true
+      elif aur_warning "${need_aur[@]}"; then
+        local p; for p in "${need_aur[@]}"; do ( aur_install "$p" ) || warn "could not build $p"; done
       else
         warn "skipped the AUR packages: ${need_aur[*]}"
       fi
     fi
+  fi
+  # pacman -Syu leaves AUR packages alone; vetted ones are kept current here.
+  if [[ -z ${DEMIARCH_SKIP_PACKAGES:-} && -n $aur ]]; then
+    local -a aur_list; read -ra aur_list <<< "$aur"
+    aur_vetted_upgrade "${aur_list[@]}" || true
   fi
 
   # Dry run still says what the services, links and setup would do.
