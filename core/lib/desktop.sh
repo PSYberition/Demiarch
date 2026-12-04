@@ -73,6 +73,128 @@ conf_get() {
   printf '%s' "$value"
 }
 
+# ───────────────────────────────────────────────────────────────────────────── managed files ──
+# Files Demiarch owns: the account's ~/.config links and the system files it writes. Each
+# helper changes a file only when it differs from what the repo says, and moves a differing
+# file into a backup folder first, so a person's own edit is never lost:
+#   the account's files  ~/.local/state/demiarch/backups/<time>/<path under home>
+#   system files         /var/lib/demiarch/backups/<time>/<path>
+# They count what they found, for demiarch converge's summary. DEMIARCH_DESTDIR (see
+# state.sh) puts system paths under another directory for the tests.
+: "${DEMIARCH_DESTDIR:=}"
+MANAGED_SAME=0 MANAGED_CHANGED=0 MANAGED_BACKED_UP=0
+
+# managed_same A B: the two files have the same content. sha256sum is in coreutils; cmp is
+# not on a base Arch install.
+managed_same() {
+  [[ -f $1 && -f $2 ]] || return 1
+  [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]
+}
+
+managed_stamp() {
+  [[ -n ${DEMIARCH_BACKUP_STAMP:-} ]] || DEMIARCH_BACKUP_STAMP=$(date +%Y%m%d-%H%M%S)
+  export DEMIARCH_BACKUP_STAMP
+  printf '%s' "$DEMIARCH_BACKUP_STAMP"
+}
+
+# managed_backup_path FILE: where FILE goes when it is backed up.
+managed_backup_path() {
+  local file=$1 home stamp
+  stamp=$(managed_stamp)
+  home=$(config_home 2>/dev/null || true)
+  if [[ -n $home && $file == "$home"/* ]]; then
+    printf '%s' "$home/.local/state/demiarch/backups/$stamp/${file#"$home"/}"
+  else
+    file=${file#"$DEMIARCH_DESTDIR"}
+    printf '%s' "$DEMIARCH_DESTDIR/var/lib/demiarch/backups/$stamp/${file#/}"
+  fi
+}
+
+# managed_backup FILE: move FILE (a file, a link or a folder) into the backup folder.
+managed_backup() {
+  local file=$1 dest user group
+  managed_stamp >/dev/null   # one backup folder per run, even across many files
+  dest=$(managed_backup_path "$file")
+  if [[ $dest == */.local/state/demiarch/backups/* ]]; then
+    ensure_user_dir "$(dirname "$dest")"
+    mv -f "$file" "$dest"
+    if [[ $EUID -eq 0 ]]; then
+      user=$(config_user); group=$(id -gn "$user")
+      chown -hR "$user:$group" "$dest"
+    fi
+  else
+    as_root install -d -m 700 "${dest%%/backups/*}/backups"
+    as_root install -d "$(dirname "$dest")"
+    as_root mv -f "$file" "$dest"
+  fi
+  MANAGED_BACKED_UP=$(( MANAGED_BACKED_UP + 1 ))
+  printf '  saved the old %s in %s\n' "$file" "$dest"
+}
+
+# managed_link SOURCE DEST: DEST becomes a symlink to SOURCE.
+managed_link() {
+  local source=$1 dest=$2 user group
+  if [[ -L $dest && $(readlink "$dest") == "$source" ]]; then
+    MANAGED_SAME=$(( MANAGED_SAME + 1 ))
+    return 0
+  fi
+  MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    if [[ -e $dest || -L $dest ]]; then
+      printf 'would link %s -> %s (the file there now is backed up first)\n' "$dest" "$source"
+    else
+      printf 'would link %s -> %s\n' "$dest" "$source"
+    fi
+    return 0
+  fi
+  ensure_user_dir "$(dirname "$dest")"
+  if [[ -L $dest && $(readlink "$dest") == "$DEMIARCH_ROOT"/* ]]; then
+    rm -f "$dest"   # one of ours, for another profile: nothing of the person's to keep
+  elif [[ -L $dest || -d $dest ]]; then
+    managed_backup "$dest"
+  elif [[ -e $dest ]]; then
+    if managed_same "$dest" "$source"; then rm -f "$dest"; else managed_backup "$dest"; fi
+  fi
+  ln -sfn "$source" "$dest"
+  if [[ $EUID -eq 0 ]]; then
+    user=$(config_user); group=$(id -gn "$user")
+    chown -h "$user:$group" "$dest"
+  fi
+  printf 'linked %s -> %s\n' "$dest" "$source"
+}
+
+# managed_file SOURCE DEST MODE: DEST becomes a copy of SOURCE (a system file, as root).
+managed_file() {
+  local source=$1 dest=$2 mode=${3:-644}
+  if [[ ! -L $dest ]] && managed_same "$source" "$dest"; then
+    MANAGED_SAME=$(( MANAGED_SAME + 1 ))
+    return 0
+  fi
+  MANAGED_CHANGED=$(( MANAGED_CHANGED + 1 ))
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    if [[ -e $dest || -L $dest ]]; then
+      printf 'would update %s (the file there now is backed up first)\n' "$dest"
+    else
+      printf 'would write %s\n' "$dest"
+    fi
+    return 0
+  fi
+  as_root install -d "$(dirname "$dest")"
+  if [[ -e $dest || -L $dest ]]; then managed_backup "$dest"; fi
+  as_root install -m "$mode" "$source" "$dest"
+  printf 'wrote %s\n' "$dest"
+}
+
+# managed_text DEST MODE: like managed_file, with the content on standard input.
+managed_text() {
+  local tmp rc=0
+  tmp=$(mktemp "${TMPDIR:-/tmp}/demiarch-managed.XXXXXX")
+  cat > "$tmp"
+  managed_file "$tmp" "$1" "${2:-644}" || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
 # desktop_profile_name NAME: the current name of a profile. native was the tiling desktop.
 desktop_profile_name() {
   case $1 in
@@ -227,20 +349,12 @@ desktop_write_machine() {
 # desktop_link_profile NAME: symlink the profile's files into ~/.config. Each link is
 # "file in core/desktops:path under ~/.config".
 desktop_link_profile() {
-  local name=$1 home source dest pair user group
+  local name=$1 home source pair
   home=$(config_home)
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); group=$(id -gn "$user"); fi
   for pair in $(desktop_profile_links "$name"); do
     source=$DEMIARCH_ROOT/desktops/${pair%%:*}
-    dest=$home/.config/${pair#*:}
     [[ -f $source ]] || die "the $name profile is missing ${pair%%:*}"
-    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-      printf 'would link %s -> %s\n' "$dest" "$source"
-      continue
-    fi
-    ensure_user_dir "$(dirname "$dest")"
-    ln -sfn "$source" "$dest"
-    if [[ $EUID -eq 0 ]]; then chown -h "$user:$group" "$dest"; fi
+    managed_link "$source" "$home/.config/${pair#*:}"
   done
 }
 
@@ -255,24 +369,15 @@ desktop_apply() {
 # desktop_nvidia_modeset: NVIDIA needs modeset or Hyprland has no display. The open driver
 # package usually ships this itself; write it if nothing has.
 desktop_nvidia_modeset() {
-  local file=/etc/modprobe.d/nvidia-demiarch.conf
+  local file=$DEMIARCH_DESTDIR/etc/modprobe.d/nvidia-demiarch.conf
   hardware_ensure
   [[ -n $HW_NVIDIA_DRIVER ]] || return 0
-  if grep -Rqs 'nvidia_drm.*modeset=1' /etc/modprobe.d /usr/lib/modprobe.d 2>/dev/null; then
+  # Ours is already there, or the driver package set it itself.
+  if [[ ! -f $file ]] && grep -Rqs 'nvidia_drm.*modeset=1' \
+      "$DEMIARCH_DESTDIR/etc/modprobe.d" "$DEMIARCH_DESTDIR/usr/lib/modprobe.d" 2>/dev/null; then
     return 0
   fi
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would set nvidia_drm modeset=1"
-    return 0
-  fi
-  if [[ $EUID -ne 0 ]]; then
-    sudo tee "$file" >/dev/null <<'EOF'
-options nvidia_drm modeset=1
-EOF
-  else
-    printf 'options nvidia_drm modeset=1\n' > "$file"
-  fi
-  echo "set nvidia_drm modeset=1 so the NVIDIA driver can run Hyprland"
+  printf 'options nvidia_drm modeset=1\n' | managed_text "$file" 644
 }
 
 # desktop_session_env: variables the Hyprland process itself needs, before it starts.
@@ -280,12 +385,7 @@ EOF
 # wrapper that reads this file, then starts Hyprland.
 desktop_session_env() {
   hardware_ensure
-  local pair key value
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would write /etc/demiarch/session.env for the Hyprland session"
-    return 0
-  fi
-  install -d /etc/demiarch
+  local pair dest=$DEMIARCH_DESTDIR
   {
     echo '# Generated by Demiarch. Read by the Hyprland session before it starts.'
     if [[ $HW_VIRTUALIZATION != none ]]; then
@@ -298,9 +398,8 @@ desktop_session_env() {
     if [[ $HW_HYPRLAND_ENV == *LIBVA_DRIVER_NAME=nvidia* ]]; then
       echo 'NVD_BACKEND=direct'
     fi
-  } > /etc/demiarch/session.env
-  install -d /usr/local/bin /usr/share/wayland-sessions
-  cat > /usr/local/bin/demiarch-session <<'EOF'
+  } | managed_text "$dest/etc/demiarch/session.env" 644
+  managed_text "$dest/usr/local/bin/demiarch-session" 755 <<'EOF'
 #!/bin/bash
 # Start Hyprland with the graphics settings detected for this computer.
 set -a
@@ -311,8 +410,7 @@ if [[ -x /usr/bin/start-hyprland ]]; then exec /usr/bin/start-hyprland
 else exec /usr/bin/Hyprland
 fi
 EOF
-  chmod 755 /usr/local/bin/demiarch-session
-  cat > /usr/share/wayland-sessions/demiarch-hyprland.desktop <<'EOF'
+  managed_text "$dest/usr/share/wayland-sessions/demiarch-hyprland.desktop" 644 <<'EOF'
 [Desktop Entry]
 Name=Hyprland
 Comment=Demiarch desktop
@@ -338,42 +436,38 @@ desktop_install_hyprland() {
 # disable getty@tty2.service, because both would otherwise own that TTY. Sessions in
 # /usr/share/wayland-sessions (including demiarch-hyprland.desktop) are picked up automatically.
 desktop_ly_setup() {
-  local file=/etc/ly/config.ini
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
   [[ -f $src ]] || die "missing the default ly config: $src"
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    echo "would write $file (Tokyo Night colormix login)"
-    echo "would disable getty@tty2.service"
-    return 0
+  # The Tokyo Night colormix login.
+  managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
+  # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
+  # race. Disable a leftover sddm unit if an older install still has it, so only ly greets.
+  desktop_disable_unit getty@tty2.service
+  if [[ -e $DEMIARCH_DESTDIR/usr/lib/systemd/system/sddm.service ]]; then
+    desktop_disable_unit sddm.service
   fi
-  # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a race.
-  # Disable a leftover sddm unit if an older install still has it, so only ly greets.
-  if [[ $EUID -eq 0 ]]; then
-    install -d /etc/ly
-    install -m 644 "$src" "$file"
-    systemctl disable getty@tty2.service || true
-    if [[ -e /usr/lib/systemd/system/sddm.service ]]; then
-      systemctl disable sddm.service || true
-    fi
-  else
-    sudo install -d /etc/ly
-    sudo install -m 644 "$src" "$file"
-    sudo systemctl disable getty@tty2.service || true
-    if [[ -e /usr/lib/systemd/system/sddm.service ]]; then
-      sudo systemctl disable sddm.service || true
-    fi
-  fi
+}
+
+# desktop_disable_unit UNIT: disable a system unit unless it already is.
+desktop_disable_unit() {
+  local state
+  state=$(systemctl is-enabled "$1" 2>/dev/null || true)
+  case $state in disabled|masked|static) return 0 ;; esac
+  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then echo "would disable $1"; return 0; fi
+  as_root systemctl disable "$1" || true
 }
 
 # desktop_user_dirs: the usual folders (Documents, Downloads, Pictures), as that account.
 desktop_user_dirs() {
   local user home
-  [[ -n ${DEMIARCH_DRY_RUN:-} ]] && { echo "would create the default home folders"; return 0; }
-  command -v xdg-user-dirs-update >/dev/null || return 0
   user=$(config_user)
   home=$(config_home "$user")
+  # Done before: xdg-user-dirs-update has written its list of folders.
+  [[ -f $home/.config/user-dirs.dirs ]] && return 0
+  [[ -n ${DEMIARCH_DRY_RUN:-} ]] && { echo "would create the default home folders"; return 0; }
+  command -v xdg-user-dirs-update >/dev/null || return 0
   if [[ $EUID -eq 0 ]]; then
-    sudo -u "$user" env HOME="$home" xdg-user-dirs-update || warn "could not create the default home folders"
+    runuser -u "$user" -- env HOME="$home" xdg-user-dirs-update || warn "could not create the default home folders"
   else
     xdg-user-dirs-update || warn "could not create the default home folders"
   fi

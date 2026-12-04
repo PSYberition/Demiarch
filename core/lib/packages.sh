@@ -17,7 +17,8 @@
 #                                      GPU this computer actually has (from hardware detection)
 #   links="path:dest path:dest"        files to symlink. path is under the toolbox, dest is
 #                                      where it should appear (~ is the account's home)
-#   setup="some_function"              a shell command run after the packages are in place
+#   setup="some_function"              a shell command run after the packages are in place;
+#                                      it must honour DEMIARCH_DRY_RUN (a dry run calls it)
 #
 # demiarch install NAME uses the module when one exists, and only then falls back to a plain
 # pacman or AUR install. That is the same path the base installer uses inside the new system.
@@ -322,10 +323,9 @@ aur_warning() {
 # apply_links SPEC...: symlink each "source:dest". source is relative to the toolbox unless
 # it starts with /. dest may start with ~ for the account's home.
 apply_links() {
-  local spec source dest home user group
+  local spec source dest home
   (( $# )) || return 0
   home=$(config_home)
-  if [[ $EUID -eq 0 ]]; then user=$(config_user); group=$(id -gn "$user"); fi
   for spec in "$@"; do
     [[ $spec == *:* ]] || die "a link has to look like source:destination, not $spec"
     source=${spec%%:*}
@@ -333,13 +333,7 @@ apply_links() {
     [[ $source == /* ]] || source=$DEMIARCH_ROOT/$source
     dest=${dest/#\~/$home}
     [[ -e $source ]] || die "missing file to link: $source"
-    if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-      printf 'would link %s -> %s\n' "$dest" "$source"
-      continue
-    fi
-    ensure_user_dir "$(dirname "$dest")"
-    ln -sfn "$source" "$dest"
-    [[ $EUID -eq 0 ]] && chown -h "$user:$group" "$dest"
+    managed_link "$source" "$dest"
   done
 }
 
@@ -349,6 +343,8 @@ enable_services() {
   for svc in "$@"; do
     [[ -n $svc ]] || continue
     [[ $svc == *.* ]] || svc+=.service
+    # Already on: nothing to do, so a second run stays quiet.
+    [[ $(systemctl is-enabled "$svc" 2>/dev/null || true) == enabled ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then printf 'would enable %s\n' "$svc"; continue; fi
     as_root systemctl enable "$svc"
   done
@@ -367,15 +363,17 @@ enable_user_services() {
     [[ $svc == *.* ]] || svc+=.service
     unit=/usr/lib/systemd/user/$svc
     if [[ ! -f $unit ]]; then warn "there is no user service called $svc"; continue; fi
+    wanted=$(sed -n 's/^WantedBy=//p' "$unit" | head -n1)
+    wanted=${wanted%% *}
+    wanted=${wanted:-default.target}
+    dir=$home/.config/systemd/user/${wanted}.wants
+    # Already on, by this link or by systemctl --user (the same link): nothing to do.
+    [[ -L $dir/$svc ]] && continue
     if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then printf 'would enable %s for the account\n' "$svc"; continue; fi
     if [[ $EUID -ne 0 ]] && systemctl --user show-environment >/dev/null 2>&1; then
       systemctl --user enable "$svc"
       continue
     fi
-    wanted=$(sed -n 's/^WantedBy=//p' "$unit" | head -n1)
-    wanted=${wanted%% *}
-    wanted=${wanted:-default.target}
-    dir=$home/.config/systemd/user/${wanted}.wants
     ensure_user_dir "$dir"
     ln -sfn "$unit" "$dir/$svc"
     [[ $EUID -eq 0 ]] && chown -h "$user:$group" "$dir/$svc"
@@ -383,13 +381,10 @@ enable_user_services() {
 }
 
 # run_setup COMMAND: a module's setup command. It is a function from this toolbox, not a
-# string from the person installing.
+# string from the person installing. Every setup function honours DEMIARCH_DRY_RUN and only
+# says what it would do, so a dry run runs it too and shows the real plan.
 run_setup() {
   [[ -n ${1:-} ]] || return 0
-  if [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
-    printf 'would run setup: %s\n' "$1"
-    return 0
-  fi
   # shellcheck disable=SC2294
   eval "$1"
 }
@@ -457,8 +452,13 @@ module_install() {
   _MODULE_STACK=$old_stack
 
   local -a need_repo need_aur link_list service_list user_service_list
-  read -ra need_repo < <(missing_list "$repo")
-  read -ra need_aur  < <(missing_list "$aur")
+  # DEMIARCH_SKIP_PACKAGES=1 (demiarch converge --skip-packages) leaves packages alone.
+  if [[ -n ${DEMIARCH_SKIP_PACKAGES:-} ]]; then
+    need_repo=() need_aur=()
+  else
+    read -ra need_repo < <(missing_list "$repo")
+    read -ra need_aur  < <(missing_list "$aur")
+  fi
   read -ra link_list <<< "$links"
   read -ra service_list <<< "$services"
   read -ra user_service_list <<< "$user_services"
@@ -492,8 +492,11 @@ module_install() {
   fi
   enable_services "${service_list[@]}"
   enable_user_services "${user_service_list[@]}"
-  apply_links "${link_list[@]}"
-  run_setup "$setup"
+  # DEMIARCH_SKIP_CONFIGS=1 (demiarch converge --skip-configs) leaves config files alone.
+  if [[ -z ${DEMIARCH_SKIP_CONFIGS:-} ]]; then
+    apply_links "${link_list[@]}"
+    run_setup "$setup"
+  fi
   if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then ok "${title:-$name} is installed"; fi
 }
 

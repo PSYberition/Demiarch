@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# Checks demiarch converge, demiarch update and the machine state file. No root, no network,
+# no real pacman: a fake machine lives in a temporary folder (DEMIARCH_DESTDIR), a fake account
+# home sits beside it, and pacman, systemctl, snapper, uname, getent and sudo are small stubs
+# that write down what they were asked. The "GitHub" repository is a local git repository.
+#
+#   core/tests/run-update-tests.sh
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# The stubs and the patterns below are code, kept literal on purpose.
+# shellcheck disable=SC2016
+set -euo pipefail
+unset DEMIARCH_LIB32_DRIVERS DEMIARCH_LOCAL_CONF DEMIARCH_DRY_RUN DEMIARCH_PROFILE \
+  DEMIARCH_USER DEMIARCH_REF DEMIARCH_REPO_URL DEMIARCH_UPDATE_REEXEC DEMIARCH_BACKUP_STAMP
+
+tests_directory=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$tests_directory/.." && pwd)
+fixtures=$tests_directory/fixtures
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+passed=0 failed=0
+check() {
+  local name=$1
+  shift
+  if "$@"; then echo "ok   $name"; passed=$(( passed + 1 ))
+  else echo "FAIL $name"; failed=$(( failed + 1 )); fi
+}
+
+# shellcheck source=core/lib/common.sh
+source "$repo/lib/common.sh"
+# shellcheck source=core/lib/state.sh
+source "$repo/lib/state.sh"
+
+# ───────────────────────────────────────────────────────────────────────────────────── stubs ──
+stubs=$work/stubs
+mkdir -p "$stubs"
+stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$stubs/$1"; chmod +x "$stubs/$1"; }
+
+# pacman: installed packages are lines in $FAKE/installed, versions in $FAKE/versions.
+stub pacman '
+echo "pacman $*" >> "$FAKE/calls"
+case $1 in
+  -T) shift; for p in "$@"; do grep -qx -- "$p" "$FAKE/installed" || echo "$p"; done
+      exit 0 ;;
+  -S) for p in "$@"; do [[ $p == -* ]] || echo "$p" >> "$FAKE/installed"; done ;;
+  -Syu) [[ -f $FAKE/versions.after ]] && mv "$FAKE/versions.after" "$FAKE/versions"
+        exit "${FAKE_PACMAN_RC:-0}" ;;
+  -Q) cat "$FAKE/versions" 2>/dev/null ;;
+  -Qu) ;;
+esac'
+stub systemctl '
+echo "systemctl $*" >> "$FAKE/calls"
+case $1 in
+  is-enabled) grep -qx -- "$2" "$FAKE/enabled" && echo enabled || echo disabled ;;
+  enable) echo "$2" >> "$FAKE/enabled" ;;
+esac'
+stub uname 'echo "${FAKE_KERNEL:-6.12.1-arch1-1}"'
+stub getent '[[ $1 == passwd ]] || exit 2
+if [[ -n ${2:-} ]]; then grep "^$2:" "$FAKE/passwd"; else cat "$FAKE/passwd"; fi'
+stub sudo 'echo "sudo $*" >> "$FAKE/calls"; exec "$@"'
+# cmp is not on a base Arch install, so nothing may need it.
+stub cmp 'echo "cmp was called" >> "$FAKE/calls"; exit 2'
+stub id '[[ $1 == -gn ]] && { echo users; exit 0; }; exec /usr/bin/id "$@"'
+
+# fresh_machine: a new fake machine, with the toolbox installed the way install.sh does it.
+fresh_machine() {
+  FAKE=$work/machine.$RANDOM$RANDOM
+  mkdir -p "$FAKE"/{root,home/alex,lib} "$FAKE/root/usr/lib/modules/6.12.1-arch1-1"
+  : > "$FAKE/installed"; : > "$FAKE/enabled"; : > "$FAKE/calls"
+  printf 'alex:x:1000:1000::%s:/bin/bash\n' "$FAKE/home/alex" > "$FAKE/passwd"
+  TOOLBOX=$FAKE/lib/demiarch
+  toolbox_copy "$repo" "$TOOLBOX"
+  export FAKE TOOLBOX
+}
+
+# run TOOL ARGS...: one demiarch tool on the fake machine. Output goes to $FAKE/out.
+run() {
+  local rc=0
+  env PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER=alex \
+    DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_TOOLBOX_DIR="$TOOLBOX" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_MODULES_DIR="$FAKE/root/usr/lib/modules" \
+    DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none NO_COLOR=1 \
+    "$TOOLBOX/bin/demiarch" "$@" > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  return "$rc"
+}
+out_has() { grep -q -- "$1" "$FAKE/out"; }
+state_of() { DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_get "$1"; }
+link_of() { readlink "$FAKE/home/alex/.config/$1"; }
+saved_state() {
+  DEMIARCH_STATE_FILE=$FAKE/root/etc/demiarch/state.conf state_set \
+    DEMIARCH_PROFILE="${1:-standard}" DEMIARCH_USER=alex \
+    DEMIARCH_REPO_URL="${2:-$DEMIARCH_DEFAULT_REPO_URL}" DEMIARCH_REF=main
+}
+
+# ────────────────────────────────────────────────────────────────────────────────── converge ──
+converge_dry_run_changes_nothing() {
+  fresh_machine; saved_state standard
+  run converge --dry-run || return 1
+  out_has 'would install from the repositories: .*hyprland' || return 1
+  out_has 'would link .*/.config/hypr/mode.lua -> .*/desktops/standard/mode.lua' || return 1
+  out_has 'would write .*/etc/ly/config.ini' || return 1
+  out_has 'Dry run: nothing is changed' || return 1
+  ! grep -q '^pacman -S' "$FAKE/calls" && [[ ! -e $FAKE/home/alex/.config ]] \
+    && [[ ! -e $FAKE/root/etc/ly ]]
+}
+
+converge_brings_machine_in_line() {
+  fresh_machine; saved_state standard
+  run converge || { cat "$FAKE/out"; return 1; }
+  grep -q '^pacman -S --needed --noconfirm -- .*hyprland' "$FAKE/calls" || return 1
+  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/standard/mode.lua" ]] || return 1
+  [[ $(link_of waybar/config.jsonc) == "$TOOLBOX/desktops/standard/waybar.jsonc" ]] || return 1
+  [[ -f $FAKE/home/alex/.config/hypr/hardware.lua ]] || return 1
+  cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
+  [[ -f $FAKE/root/etc/demiarch/session.env ]] || return 1
+  [[ -x $FAKE/root/usr/local/bin/demiarch-session ]] || return 1
+  grep -qx 'ly@tty2.service' "$FAKE/enabled" || return 1
+  [[ $(state_of DEMIARCH_PROFILE) == standard && $(state_of DEMIARCH_USER) == alex ]]
+}
+
+converge_second_run_is_quiet() {
+  fresh_machine; saved_state standard
+  run converge || return 1
+  : > "$FAKE/calls"
+  run converge || return 1
+  ! grep -q '^pacman -S' "$FAKE/calls" || return 1
+  ! grep -q '^systemctl enable\|^systemctl disable\|^cmp' "$FAKE/calls" || return 1
+  out_has 'config already up to date' || return 1
+  ! out_has '^linked \|^wrote ' || return 1
+  [[ ! -d $FAKE/root/var/lib/demiarch/backups && ! -d $FAKE/home/alex/.local/state ]]
+}
+
+converge_backs_up_what_differs() {
+  fresh_machine; saved_state standard
+  run converge || return 1
+  local style=$FAKE/home/alex/.config/waybar/style.css
+  rm "$style"; echo 'my own bar' > "$style"
+  echo 'my own login' > "$FAKE/root/etc/ly/config.ini"
+  run converge --dry-run || return 1
+  out_has "would link $style .*backed up first" || return 1
+  out_has 'would update .*/etc/ly/config.ini (the file there now is backed up' || return 1
+  [[ $(cat "$style") == 'my own bar' ]] || return 1
+  run converge || return 1
+  [[ $(link_of waybar/style.css) == "$TOOLBOX/desktops/shared/waybar/style.css" ]] || return 1
+  cmp -s "$FAKE/root/etc/ly/config.ini" "$repo/packages/ly/config.ini" || return 1
+  local user_copy system_copy
+  user_copy=$(find "$FAKE/home/alex/.local/state/demiarch/backups" -path '*waybar/style.css')
+  system_copy=$(find "$FAKE/root/var/lib/demiarch/backups" -path '*etc/ly/config.ini')
+  [[ $(cat "$user_copy") == 'my own bar' && $(cat "$system_copy") == 'my own login' ]] \
+    || return 1
+  out_has '2 old files were backed up'
+}
+
+# Our own link for another desktop is swapped without a backup; the choice is saved.
+converge_switches_profile() {
+  fresh_machine; saved_state standard
+  run converge || return 1
+  run converge --profile tiling --skip-packages || return 1
+  [[ $(link_of hypr/mode.lua) == "$TOOLBOX/desktops/tiling/mode.lua" ]] || return 1
+  [[ ! -d $FAKE/home/alex/.local/state/demiarch/backups ]] || return 1
+  [[ $(state_of DEMIARCH_PROFILE) == tiling ]]
+}
+
+converge_skip_switches() {
+  fresh_machine; saved_state standard
+  run converge --skip-packages --skip-configs || return 1
+  ! grep -q '^pacman -S' "$FAKE/calls" && [[ ! -e $FAKE/home/alex/.config/hypr/mode.lua ]] \
+    && [[ ! -e $FAKE/root/etc/ly/config.ini ]]
+}
+
+# Older installs have no state file: the account and desktop come from the links, then saved.
+converge_detects_without_state() {
+  fresh_machine
+  mkdir -p "$FAKE/home/alex/.config/hypr"
+  ln -s /usr/local/lib/demiarch/desktops/tiling/mode.lua "$FAKE/home/alex/.config/hypr/mode.lua"
+  run converge --dry-run || return 1
+  out_has 'Desktop: tiling (detected)' && out_has 'Account: alex (detected)' || return 1
+  [[ ! -f $FAKE/root/etc/demiarch/state.conf ]] || return 1
+  run converge --skip-packages || return 1
+  [[ $(state_of DEMIARCH_PROFILE) == tiling && $(state_of DEMIARCH_USER) == alex ]] \
+    && [[ $(state_of DEMIARCH_REF) == main ]]
+}
+
+detection_fallbacks() {
+  fresh_machine
+  local p
+  p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
+  [[ $p == none ]] || return 1
+  mkdir -p "$FAKE/root/usr/share/wayland-sessions"
+  touch "$FAKE/root/usr/share/wayland-sessions/demiarch-hyprland.desktop"
+  p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
+  [[ $p == standard ]] || return 1
+  mkdir -p "$FAKE/home/alex/.config/hypr"
+  ln -s /x/desktops/native/mode.lua "$FAKE/home/alex/.config/hypr/mode.lua"
+  p=$(PATH="$stubs:$PATH" DEMIARCH_DESTDIR=$FAKE/root state_detect_profile alex)
+  [[ $p == tiling ]] || return 1
+  [[ $(PATH="$stubs:$PATH" state_detect_user) == alex ]]
+}
+
+converge_runs_hooks() {
+  fresh_machine; saved_state none
+  printf '#!/bin/bash\necho "hook ran dry=${DEMIARCH_DRY_RUN:-} profile=$DEMIARCH_PROFILE"\n' \
+    > "$TOOLBOX/converge.d/50-test.sh"
+  chmod +x "$TOOLBOX/converge.d/50-test.sh"
+  run converge --dry-run || return 1
+  out_has 'hook ran dry=1 profile=none' || return 1
+  printf '#!/bin/bash\nexit 1\n' > "$TOOLBOX/converge.d/60-broken.sh"
+  chmod +x "$TOOLBOX/converge.d/60-broken.sh"
+  local rc=0; run converge || rc=$?
+  (( rc != 0 )) && out_has '60-broken.sh failed; carrying on'
+}
+
+# ────────────────────────────────────────────────────────────────────────────── the "GitHub" ──
+# A local repository standing in for GitHub, with a newer toolbox (VERSION 9.9.9).
+remote=$work/remote
+make_remote() {
+  rm -rf "$remote"; mkdir -p "$remote"
+  cp -a "$repo" "$remote/core"
+  echo "${1:-9.9.9}" > "$remote/core/VERSION"
+  git -C "$remote" init -q -b main
+  git -C "$remote" -c user.name=t -c user.email=t@t add -A
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qm "release ${1:-9.9.9}"
+  git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+}
+remote_head() { git -C "$remote" rev-parse HEAD; }
+update() {
+  DEMIARCH_REPO_URL=$remote DEMIARCH_UPDATE_TARBALL_URL=file://$work/remote.tar.gz \
+    run update "$@"
+}
+
+update_self_syncs_and_hands_over() {
+  fresh_machine; saved_state none "$remote"; make_remote
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] || return 1
+  [[ -f $FAKE/lib/demiarch.previous/bin/demiarch ]] || return 1
+  [[ ! -e $TOOLBOX/tests ]] || return 1
+  [[ $(state_of DEMIARCH_COMMIT) == "$(remote_head)" ]] || return 1
+  [[ $(state_of DEMIARCH_VERSION) == 9.9.9 ]] || return 1
+  # Exactly one sync, then the new tool runs the rest.
+  [[ $(grep -c 'Updating Demiarch' "$FAKE/out") == 1 ]] || return 1
+  out_has 'Demiarch updated: .* -> 9.9.9' && out_has 'now running Demiarch 9.9.9'
+}
+
+# A machine from before demiarch update: its toolbox has only the placeholder and no
+# state file. Running update from an unpacked download brings the installed one up to date.
+update_from_a_download_fixes_an_old_install() {
+  fresh_machine; make_remote
+  printf '#!/usr/bin/env bash\necho old placeholder\n' > "$TOOLBOX/tools/update"
+  local unpacked=$FAKE/download
+  mkdir -p "$unpacked"
+  tar -xzf "$work/remote.tar.gz" -C "$unpacked" --strip-components=1
+  local rc=0
+  env PATH="$stubs:$PATH" HOME="$FAKE/home/alex" USER=alex \
+    DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_TOOLBOX_DIR="$TOOLBOX" DEMIARCH_NO_SUDO=1 \
+    DEMIARCH_REPO_URL="$remote" DEMIARCH_UPDATE_TARBALL_URL="file://$work/remote.tar.gz" \
+    NO_COLOR=1 "$unpacked/core/bin/demiarch" update --no-pacman --no-converge \
+    > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  (( rc == 0 )) || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$TOOLBOX/VERSION") == 9.9.9 ]] && ! grep -q placeholder "$TOOLBOX/tools/update" \
+    && out_has 'now running Demiarch 9.9.9' && [[ $(state_of DEMIARCH_VERSION) == 9.9.9 ]]
+}
+
+update_reexec_guard() {
+  fresh_machine; saved_state none "$remote"; make_remote
+  local rc=0
+  # Already handed over: no second sync, even though the remote is newer.
+  DEMIARCH_UPDATE_REEXEC=1 update --no-pacman --no-converge || rc=$?
+  (( rc == 0 )) && ! out_has 'Updating Demiarch' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") != 9.9.9 ]] || return 1
+  # Up to date: one check, no hand-over.
+  update --no-pacman --no-converge || return 1
+  update --no-pacman --no-converge || return 1
+  out_has 'already at main' && ! out_has 'now running'
+}
+
+update_checks_download() {
+  fresh_machine; saved_state none "$remote"; make_remote
+  local before rc=0
+  before=$(cat "$TOOLBOX/VERSION")
+  update --no-pacman --no-converge --sha256 0000 || rc=$?
+  (( rc != 0 )) && out_has 'checksum mismatch' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == "$before" ]] || return 1
+  rm "$remote/core/tools/update"
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qam broken
+  git -C "$remote" archive --prefix=Demiarch-test/ -o "$work/remote.tar.gz" HEAD
+  rc=0; update --no-pacman --no-converge || rc=$?
+  (( rc != 0 )) && out_has 'does not look right' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") == "$before" && ! -e $FAKE/lib/demiarch.previous ]] \
+    && [[ -z $(find "$FAKE/lib" -maxdepth 1 -name '.demiarch-update.*') ]]
+}
+
+update_dry_run_changes_nothing() {
+  fresh_machine; saved_state standard "$remote"; make_remote
+  update --dry-run || { cat "$FAKE/out"; return 1; }
+  out_has 'would download file://' && out_has 'would run pacman -Syu' || return 1
+  out_has 'would install from the repositories' || return 1
+  [[ $(cat "$TOOLBOX/VERSION") != 9.9.9 ]] && ! grep -q '^pacman -S' "$FAKE/calls"
+}
+
+update_follows_a_git_checkout() {
+  fresh_machine; make_remote 1.0.0
+  local clone=$FAKE/checkout
+  git clone -q "$remote" "$clone"
+  echo 2.0.0 > "$remote/core/VERSION"
+  git -C "$remote" -c user.name=t -c user.email=t@t commit -qam "2.0.0"
+  TOOLBOX=$clone/core
+  saved_state none "$remote"
+  update --no-pacman --no-converge || { cat "$FAKE/out"; return 1; }
+  [[ $(cat "$clone/core/VERSION") == 2.0.0 ]] && out_has 'now running Demiarch 2.0.0'
+}
+
+update_snapshot_skip_and_take() {
+  fresh_machine; saved_state none "$remote"; make_remote
+  update --no-sync --yes || return 1
+  out_has "snapper isn't installed" || return 1
+  grep -q '^pacman -Syu --noconfirm' "$FAKE/calls" || return 1
+  stub snapper '
+echo "snapper $*" >> "$FAKE/calls"
+case " $* " in *" get-config "*) [[ -f $FAKE/snapper-root ]] ;; *" create "*) echo 42 ;; esac'
+  update --no-sync --yes || return 1
+  out_has 'snapper has no root config' || return 1
+  touch "$FAKE/snapper-root"
+  update --no-sync --yes || { rm -f "$stubs/snapper"; return 1; }
+  rm -f "$stubs/snapper"
+  out_has 'snapshot 42 taken' || return 1
+  grep -q 'snapper --no-dbus -c root create --type pre' "$FAKE/calls" \
+    && grep -q 'snapper --no-dbus -c root create --type post --pre-number 42' "$FAKE/calls"
+}
+
+update_needs_an_answer() {
+  fresh_machine; saved_state none "$remote"
+  local rc=0
+  # No terminal and no --yes: refuse instead of hanging on pacman's question.
+  setsid -w env PATH="$stubs:$PATH" DEMIARCH_DESTDIR="$FAKE/root" DEMIARCH_NO_SUDO=1 \
+    NO_COLOR=1 "$TOOLBOX/bin/demiarch" update --no-sync --no-converge \
+    > "$FAKE/out" 2>&1 < /dev/null || rc=$?
+  (( rc != 0 )) && out_has 'Pass --yes' && ! grep -q '^pacman -Syu' "$FAKE/calls"
+}
+
+update_reboot_advice() {
+  fresh_machine; saved_state none "$remote"
+  printf 'linux 6.12.1.arch1-1\nnvidia-utils 570.1-1\nsystemd 258-1\n' > "$FAKE/versions"
+  cp "$FAKE/versions" "$FAKE/versions.after"
+  update --no-sync --no-converge --yes || return 1
+  out_has 'no reboot needed' || return 1
+  # A new kernel takes the running one's modules away; a new driver needs a fresh start too.
+  printf 'linux 6.12.2.arch1-1\nnvidia-utils 575.1-1\nsystemd 258-1\n' > "$FAKE/versions.after"
+  rm -rf "$FAKE/root/usr/lib/modules/6.12.1-arch1-1"
+  mkdir -p "$FAKE/root/usr/lib/modules/6.12.2-arch1-1"
+  update --no-sync --no-converge --yes || return 1
+  out_has 'Reboot recommended' || return 1
+  out_has 'the running kernel (6.12.1-arch1-1) is no longer installed' || return 1
+  out_has 'graphics driver nvidia-utils 570.1-1 -> 575.1-1' || return 1
+  ! out_has 'systemd 258-1'
+}
+
+update_stops_when_pacman_fails() {
+  fresh_machine; saved_state standard "$remote"
+  local rc=0
+  FAKE_PACMAN_RC=1 update --no-sync --yes || rc=$?
+  (( rc != 0 )) && out_has 'converge did not run' && ! out_has 'Converge: Demiarch'
+}
+
+# ──────────────────────────────────────────────────────────────────────────────── install.sh ──
+install_writes_state() {
+  local installer=$repo/install.sh
+  grep -q 'toolbox_copy "$REPOSITORY_DIRECTORY/core" /mnt/usr/local/lib/demiarch' "$installer" \
+    || return 1
+  grep -q '> /mnt/etc/demiarch/state.conf' "$installer" || return 1
+  local key
+  for key in PROFILE USER REPO_URL REF VERSION RELEASE INSTALLED; do
+    grep -q "DEMIARCH_$key=\"" "$installer" || return 1
+  done
+  # The text it writes reads back.
+  local file=$work/state.conf
+  state_text DEMIARCH_PROFILE=tiling DEMIARCH_USER=bee DEMIARCH_REF=main > "$file"
+  [[ $(DEMIARCH_STATE_FILE=$file state_get DEMIARCH_PROFILE) == tiling ]] || return 1
+  DEMIARCH_STATE_FILE=$file state_set DEMIARCH_REF=v1.0.0 DEMIARCH_COMMIT=abc
+  [[ $(DEMIARCH_STATE_FILE=$file state_get DEMIARCH_REF) == v1.0.0 ]] || return 1
+  [[ $(DEMIARCH_STATE_FILE=$file state_get DEMIARCH_USER) == bee ]] || return 1
+  [[ $(grep -c '^DEMIARCH_REF=' "$file") == 1 ]]
+}
+
+install_plan_mentions_state() {
+  local out
+  out=$(env DEMIARCH_SYSROOT="$fixtures/amd-laptop/root" DEMIARCH_VIRT=none \
+    DEMIARCH_DISKS=/dev/nvme0n1 DEMIARCH_HOSTNAME=t DEMIARCH_USER=bee DEMIARCH_TIMEZONE=UTC \
+    DEMIARCH_LOCALE=en_US.UTF-8 DEMIARCH_KEYMAP=us DEMIARCH_PROFILE=standard \
+    bash "$repo/install.sh" --dry-run < /dev/null 2>&1) || true
+  grep -q 'Machine state: /etc/demiarch/state.conf (desktop standard, account bee' <<< "$out" \
+    && grep -q 'demiarch update brings the toolbox' <<< "$out"
+}
+
+# The toolbox copy leaves the tests behind, takes converge.d, and is not group/world writable.
+toolbox_copy_parts() {
+  local dest=$work/toolbox-copy
+  toolbox_copy "$repo" "$dest"
+  [[ -x $dest/bin/demiarch && -d $dest/converge.d && -f $dest/lib/state.sh ]] || return 1
+  [[ ! -e $dest/tests ]] || return 1
+  [[ -z $(find "$dest" -perm /022 ! -type l) ]]
+}
+
+check "converge: a dry run says what it would do and changes nothing" converge_dry_run_changes_nothing
+check "converge: installs packages, links config, writes ly and the state" converge_brings_machine_in_line
+check "converge: a second run changes nothing" converge_second_run_is_quiet
+check "converge: backs up an edited file before replacing it" converge_backs_up_what_differs
+check "converge: --profile switches desktop and saves it" converge_switches_profile
+check "converge: --skip-packages and --skip-configs" converge_skip_switches
+check "converge: works out an old install without state.conf" converge_detects_without_state
+check "state: profile and account detection fall back sensibly" detection_fallbacks
+check "converge: runs converge.d hooks, carries on past a broken one" converge_runs_hooks
+check "update: syncs the toolbox from the tarball and hands over" update_self_syncs_and_hands_over
+check "update: run from a download, it fixes an install that predates it" update_from_a_download_fixes_an_old_install
+check "update: the re-exec guard stops a second sync" update_reexec_guard
+check "update: a bad checksum or a broken download changes nothing" update_checks_download
+check "update: a dry run changes nothing" update_dry_run_changes_nothing
+check "update: fast-forwards a git checkout toolbox" update_follows_a_git_checkout
+check "update: snapshot skipped without snapper, taken with a root config" update_snapshot_skip_and_take
+check "update: no terminal and no --yes refuses before pacman" update_needs_an_answer
+check "update: reboot advice for a new kernel and graphics driver" update_reboot_advice
+check "update: a failed pacman stops before converge" update_stops_when_pacman_fails
+check "install.sh: writes state.conf and installs the toolbox with toolbox_copy" install_writes_state
+check "install.sh: the dry-run plan names the state file" install_plan_mentions_state
+check "toolbox: the copy has the right parts and permissions" toolbox_copy_parts
+
+echo
+echo "$passed passed, $failed failed"
+(( failed == 0 ))

@@ -2,7 +2,384 @@
 # title: Update
 # summary: Snapshot, upgrade, check the kernel and drivers, then report
 # order: 50
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch update               update Demiarch, then the system, then converge
+#   demiarch update --dry-run     say what each step would do, change nothing
+#   demiarch update --yes         let pacman upgrade without asking
+#   demiarch update --ref REF     follow this branch or tag for this run (default: main, or
+#                                 DEMIARCH_REF in /etc/demiarch/state.conf)
+#   demiarch update --repo URL    fetch Demiarch from another GitHub repository
+#   demiarch update --sha256 SUM  refuse the download unless its SHA-256 is SUM
+#   demiarch update --sync-only   only update the Demiarch toolbox
+#   demiarch update --no-sync     keep the toolbox as it is
+#   demiarch update --no-pacman   skip the system upgrade (still converges)
+#   demiarch update --no-converge skip converge
+#   demiarch update --force       also replace a git checkout that has local changes
+#
+# The steps, in order:
+#   1. Demiarch itself. The newest toolbox for the ref is fetched from GitHub. A toolbox that is
+#      a git checkout is fast-forwarded. The installed one (/usr/local/lib/demiarch) is
+#      downloaded as a tarball of the exact commit, checked, and swapped in whole; the old one
+#      is kept as /usr/local/lib/demiarch.previous. /etc/demiarch is never touched. Then the
+#      new update tool takes over, so the rest of the run is the new code.
+#   2. A snapper snapshot, when snapper has a root config. Otherwise it says why there is none.
+#   3. pacman -Syu. pacman shows what changes and asks first, unless --yes.
+#   4. demiarch converge: new packages and config from the toolbox.
+#   5. Whether to reboot: a new kernel, graphics driver, microcode, systemd or glibc.
+#
+# DEMIARCH_REF and DEMIARCH_REPO_URL work like --ref and --repo. It needs root and asks for
+# sudo; a dry run does not.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/state.sh"
 
-not_built_yet "update" ""
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+info() { printf '  %s\n' "$*"; }
+
+DRY_RUN=${DEMIARCH_DRY_RUN:-}
+[[ $DRY_RUN == 0 ]] && DRY_RUN=''
+REBOOT_REASONS=()
+
+# ─────────────────────────────────────────────────────────────────────────────────── 1. sync ──
+# remote_commit URL REF: the commit a branch or tag points at, or nothing.
+remote_commit() {
+  local url=$1 ref=$2 out line sha=''
+  if [[ $ref =~ ^[0-9a-f]{40}$ ]]; then printf '%s' "$ref"; return 0; fi
+  command -v git >/dev/null || return 1
+  out=$(git ls-remote "$url" "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}" \
+    2>/dev/null) || return 1
+  # A peeled tag (^{}) is the commit itself; prefer it.
+  while read -r line; do
+    [[ $line == *'^{}' ]] && { sha=${line%%[[:space:]]*}; break; }
+    [[ -n $sha ]] || sha=${line%%[[:space:]]*}
+  done <<< "$out"
+  [[ -n $sha ]] || return 1
+  printf '%s' "$sha"
+}
+
+# git_as_owner TOP ARGS...: run git in a checkout as the account that owns it, so a root run
+# never leaves root-owned files in someone's checkout.
+git_as_owner() {
+  local top=$1 owner; shift
+  owner=$(stat -c %U "$top")
+  if [[ $EUID -eq 0 && $owner != root ]]; then
+    runuser -u "$owner" -- git -C "$top" "$@"
+  else
+    git -c safe.directory="$top" -C "$top" "$@"
+  fi
+}
+
+# sync_git TOP URL REF: bring a git checkout to the ref. Returns 3 when nothing changed.
+sync_git() {
+  local top=$1 url=$2 ref=$3 head target branch
+  log "Updating Demiarch (git checkout at $top)"
+  head=$(git_as_owner "$top" rev-parse HEAD)
+  if [[ -n $DRY_RUN ]]; then
+    target=$(remote_commit "$url" "$ref") || { info "would fetch $ref from $url"; return 3; }
+    if [[ $target == "$head" ]]; then ok "already at $ref (${head:0:7})"
+    else info "would move from ${head:0:7} to ${target:0:7} ($ref)"
+    fi
+    return 3
+  fi
+  git_as_owner "$top" fetch --quiet --tags "$url" "$ref" || die "could not fetch $ref from $url"
+  target=$(git_as_owner "$top" rev-parse 'FETCH_HEAD^{commit}')
+  if [[ $target == "$head" ]]; then ok "already at $ref (${head:0:7})"; return 3; fi
+  if [[ -n $(git_as_owner "$top" status --porcelain) && -z $FORCE ]]; then
+    die "$top has local changes. Commit or stash them, or pass --force to throw them away."
+  fi
+  branch=$(git_as_owner "$top" symbolic-ref --quiet --short HEAD || true)
+  if [[ -n $branch ]] && git_as_owner "$top" merge-base --is-ancestor HEAD "$target" \
+      && [[ -z $(git_as_owner "$top" status --porcelain) ]]; then
+    git_as_owner "$top" merge --quiet --ff-only "$target"
+  elif [[ -z $branch && -z $(git_as_owner "$top" status --porcelain) ]]; then
+    git_as_owner "$top" checkout --quiet --detach "$target"
+  elif [[ -n $FORCE ]]; then
+    git_as_owner "$top" reset --quiet --hard "$target"
+  else
+    die "$top has commits that $ref does not have, so it can't fast-forward. Pass --force to \
+reset it to $ref."
+  fi
+  ok "moved from ${head:0:7} to ${target:0:7} ($ref)"
+  NEW_COMMIT=$target
+}
+
+# tarball_check DIR: the unpacked download looks like Demiarch and every script parses.
+tarball_check() {
+  local src=$1 f
+  for f in VERSION bin/demiarch tools/update tools/converge lib/common.sh lib/state.sh; do
+    [[ -e $src/core/$f ]] || { warn "the download has no core/$f"; return 1; }
+  done
+  for f in "$src"/core/bin/* "$src"/core/tools/* "$src"/core/lib/*.sh; do
+    [[ -f $f ]] || continue
+    bash -n "$f" 2>/dev/null || { warn "core/${f#"$src"/core/} does not parse"; return 1; }
+  done
+}
+
+# sync_tarball DIR URL REF: replace the installed toolbox with the ref's tarball. Returns 3
+# when nothing changed.
+sync_tarball() {
+  local dir=$1 url=$2 ref=$3 f commit current tarball_url parent work sum from to
+  log "Updating Demiarch ($dir)"
+  for f in curl tar sha256sum; do command -v "$f" >/dev/null || die "$f is missing"; done
+  commit=$(remote_commit "$url" "$ref" || true)
+  current=$(state_get DEMIARCH_COMMIT || true)
+  if [[ -n $commit && $commit == "$current" && -z $FORCE ]]; then
+    ok "already at $ref (${commit:0:7})"
+    return 3
+  fi
+  # The exact commit when it is known, so what is checked is what is installed.
+  tarball_url=${DEMIARCH_UPDATE_TARBALL_URL:-$url/archive/${commit:-$ref}.tar.gz}
+  if [[ -n $DRY_RUN ]]; then
+    info "would download $tarball_url"
+    info "would check it, then swap it in for $dir (the old one kept as $dir.previous)"
+    return 3
+  fi
+  parent=$(dirname "$dir")
+  # Next to the toolbox, so the swap is a rename on one filesystem.
+  work=$(mktemp -d "$parent/.demiarch-update.XXXXXX")
+  # shellcheck disable=SC2064  # expand now: work is local
+  trap "rm -rf '$work'" EXIT
+  curl -fsSL --proto '=https,file' --retry 3 -o "$work/demiarch.tar.gz" "$tarball_url" \
+    || die "could not download $tarball_url. Nothing was changed."
+  sum=$(sha256sum "$work/demiarch.tar.gz" | cut -d' ' -f1)
+  if [[ -n $SHA256 ]]; then
+    [[ ${SHA256,,} == "$sum" ]] \
+      || die "checksum mismatch: expected $SHA256, got $sum. Nothing was changed."
+    ok "checksum verified ($sum)"
+  else
+    info "downloaded over HTTPS, SHA-256 $sum"
+  fi
+  mkdir -p "$work/src"
+  tar -xzf "$work/demiarch.tar.gz" -C "$work/src" --strip-components=1 \
+    || die "could not unpack the download. Nothing was changed."
+  tarball_check "$work/src" || die "the download does not look right. Nothing was changed."
+  toolbox_copy "$work/src/core" "$work/new"
+  from=$(tr -d '\n' < "$dir/VERSION" 2>/dev/null || echo unknown)
+  to=$(tr -d '\n' < "$work/new/VERSION")
+  # The swap: two renames. The running script keeps reading the old files it has open.
+  mv "$dir" "$work/old" || die "could not move the old toolbox aside. Nothing was changed."
+  if ! mv "$work/new" "$dir"; then
+    mv "$work/old" "$dir"
+    die "could not put the new toolbox in place; the old one is back. Nothing was changed."
+  fi
+  rm -rf "$dir.previous"
+  mv "$work/old" "$dir.previous"
+  rm -rf "$work"
+  trap - EXIT
+  ok "Demiarch updated: $from -> $to (${commit:+${commit:0:7} }from $ref)"
+  NEW_COMMIT=$commit
+}
+
+# sync_toolbox URL REF: step 1. Sets SYNC_TARGET to the toolbox that was brought up to date.
+# Returns 3 when it did not change.
+# A git checkout is updated in place. Otherwise the installed toolbox is, even when this copy
+# of update runs from somewhere else, such as a freshly unpacked download: that is how a
+# machine installed before demiarch update existed gets it.
+sync_toolbox() {
+  local url=$1 ref=$2 top
+  if command -v git >/dev/null \
+      && top=$(git -C "$DEMIARCH_ROOT" rev-parse --show-toplevel 2>/dev/null); then
+    SYNC_TARGET=$DEMIARCH_ROOT
+    sync_git "$top" "$url" "$ref"
+    return
+  fi
+  SYNC_TARGET=$(readlink -f "$DEMIARCH_TOOLBOX_DIR" 2>/dev/null || true)
+  if [[ -z $SYNC_TARGET || ! -f $SYNC_TARGET/bin/demiarch ]]; then
+    warn "there is no installed toolbox at $DEMIARCH_TOOLBOX_DIR, so there is nothing to update"
+    return 3
+  fi
+  sync_tarball "$SYNC_TARGET" "$url" "$ref"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────── 2. snapshot ──
+SNAPSHOT_PRE=''
+snapper_ready() {
+  command -v snapper >/dev/null || return 1
+  snapper --no-dbus -c root get-config >/dev/null 2>&1
+}
+
+snapshot_pre() {
+  log "Snapshot"
+  if ! command -v snapper >/dev/null; then
+    info "snapper isn't installed, so no snapshot is taken (snapshots come with DEV-32)."
+    return 0
+  fi
+  if ! snapper_ready; then
+    info "snapper has no root config, so no snapshot is taken (snapshots come with DEV-32)."
+    return 0
+  fi
+  if [[ -n $DRY_RUN ]]; then info "would take a snapper snapshot of / first"; return 0; fi
+  if SNAPSHOT_PRE=$(snapper --no-dbus -c root create --type pre --print-number \
+      --cleanup-algorithm number --description "demiarch update"); then
+    ok "snapshot $SNAPSHOT_PRE taken; demiarch rollback can return to it"
+  else
+    SNAPSHOT_PRE=''
+    warn "the snapshot failed"
+    confirm "Carry on without a snapshot?" || die "stopped before changing anything"
+  fi
+}
+
+snapshot_post() {
+  [[ -n $SNAPSHOT_PRE ]] || return 0
+  snapper --no-dbus -c root create --type post --pre-number "$SNAPSHOT_PRE" \
+    --cleanup-algorithm number --description "demiarch update" >/dev/null \
+    || warn "could not take the after-update snapshot"
+}
+
+# ───────────────────────────────────────────────────────────────────────────────── 3. pacman ──
+# watched_versions: the installed packages that mean a reboot when they change.
+watched_versions() {
+  local kernels='linux(-lts|-zen|-hardened|-rt)?' graphics='nvidia[a-z0-9-]*|mesa|vulkan-[a-z]+'
+  pacman -Q 2>/dev/null \
+    | grep -E "^($kernels|$graphics|systemd|glibc|[a-z]+-ucode) " || true
+}
+
+system_upgrade() {
+  log "System upgrade"
+  if [[ -n $DRY_RUN ]]; then
+    local pending
+    if command -v checkupdates >/dev/null; then
+      pending=$(checkupdates 2>/dev/null || true)
+      info "waiting upgrades (checkupdates):"
+    else
+      pending=$(pacman -Qu 2>/dev/null || true)
+      info "waiting upgrades (as of the last pacman -Sy):"
+    fi
+    if [[ -n $pending ]]; then printf '    %s\n' "${pending//$'\n'/$'\n'    }"
+    else info "  none"; fi
+    info "would run pacman -Syu${YES:+ --noconfirm}"
+    return 0
+  fi
+  local -a cmd=(pacman -Syu)
+  if [[ -n $YES ]]; then
+    cmd+=(--noconfirm)
+  elif ! { : < /dev/tty; } 2>/dev/null; then
+    die "pacman needs someone to answer it and there is no terminal. Pass --yes to upgrade \
+without asking."
+  else
+    info "pacman lists what it will upgrade and asks before it changes anything."
+  fi
+  local snap=''
+  [[ -z $SNAPSHOT_PRE ]] || snap="Snapshot $SNAPSHOT_PRE was taken first. "
+  "${cmd[@]}" || die "the system upgrade did not finish, so converge did not run. ${snap}Fix \
+the problem and run demiarch update again."
+}
+
+# ───────────────────────────────────────────────────────────────────────────────── 5. reboot ──
+# reboot_check BEFORE AFTER: say plainly whether to reboot.
+reboot_check() {
+  local before=$1 after=$2 running modules name old new
+  log "Reboot"
+  running=$(uname -r)
+  modules=${DEMIARCH_MODULES_DIR:-/usr/lib/modules}
+  if [[ ! -d $modules/$running ]]; then
+    REBOOT_REASONS+=("the running kernel ($running) is no longer installed; a restart \
+starts the new one")
+  fi
+  while read -r name new; do
+    [[ -n $name ]] || continue
+    old=$(awk -v n="$name" '$1 == n { print $2 }' <<< "$before")
+    [[ $old == "$new" ]] && continue
+    case $name in
+      linux*)   REBOOT_REASONS+=("kernel $name ${old:-new} -> $new") ;;
+      nvidia*|mesa|vulkan-*) REBOOT_REASONS+=("graphics driver $name ${old:-new} -> $new") ;;
+      *-ucode)  REBOOT_REASONS+=("CPU microcode $name ${old:-new} -> $new") ;;
+      *)        REBOOT_REASONS+=("$name ${old:-new} -> $new, which everything runs on") ;;
+    esac
+  done <<< "$after"
+  if (( ${#REBOOT_REASONS[@]} )); then
+    printf '%sReboot recommended%s, when convenient:\n' "$C_BOLD" "$C_RESET"
+    printf '  - %s\n' "${REBOOT_REASONS[@]}"
+  else
+    ok "no reboot needed"
+  fi
+}
+
+# ────────────────────────────────────────────────────────────────────────────────────── main ──
+main() {
+  local -a args=("$@")
+  local url=${DEMIARCH_REPO_URL:-} ref=${DEMIARCH_REF:-} sync=1 pacman_step=1 converge=1
+  local sync_only=''
+  YES='' FORCE='' SHA256='' NEW_COMMIT='' SYNC_TARGET=''
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run)     DRY_RUN=1 ;;
+      -y|--yes|--noconfirm) YES=1 ;;
+      --ref)            ref=${2:-}; [[ -n $ref ]] || die "--ref needs a branch or tag"; shift ;;
+      --repo)           url=${2:-}; [[ -n $url ]] || die "--repo needs a URL"; shift ;;
+      --sha256)         SHA256=${2:-}; [[ -n $SHA256 ]] || die "--sha256 needs a sum"; shift ;;
+      --sync-only)      sync_only=1 ;;
+      --no-sync)        sync=0 ;;
+      --no-pacman)      pacman_step=0 ;;
+      --no-converge)    converge=0 ;;
+      --force)          FORCE=1 ;;
+      -h|--help)        usage; return 0 ;;
+      *)                warn "unknown option $1"; usage >&2; return 1 ;;
+    esac
+    shift
+  done
+  [[ -n $url ]] || url=$(state_repo_url)
+  [[ -n $ref ]] || ref=$(state_ref)
+  [[ $ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "$ref is not a branch, tag or commit"
+
+  if on_iso; then die "this is the Arch ISO; install Demiarch first, then update it"; fi
+  if [[ $EUID -ne 0 && -z $DRY_RUN && -z ${DEMIARCH_NO_SUDO:-} ]]; then
+    command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch update"
+    # sudo drops the environment, so the ref and repo go along as options.
+    exec sudo "$DEMIARCH_ROOT/bin/demiarch" update --ref "$ref" --repo "$url" "${args[@]}"
+  fi
+
+  if [[ -n $DRY_RUN ]]; then
+    export DEMIARCH_DRY_RUN=1
+    printf '%sDry run:%s nothing is changed.\n' "$C_BOLD" "$C_RESET"
+  fi
+
+  # 1. Demiarch itself, then hand over to the new update tool. DEMIARCH_UPDATE_REEXEC marks
+  # the second run, which never syncs again, so it can't loop.
+  if (( sync )) && [[ -z ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
+    local rc=0
+    sync_toolbox "$url" "$ref" || rc=$?
+    if (( rc == 0 )); then
+      # Record where the toolbox came from.
+      state_set DEMIARCH_COMMIT="$NEW_COMMIT" \
+        DEMIARCH_VERSION="$(tr -d '\n' < "$SYNC_TARGET/VERSION")" \
+        DEMIARCH_SYNCED="$(date -Iseconds)"
+      [[ -z $sync_only ]] || return 0
+      export DEMIARCH_UPDATE_REEXEC=1 DEMIARCH_ROOT=$SYNC_TARGET
+      exec "$SYNC_TARGET/tools/update" --ref "$ref" --repo "$url" "${args[@]}"
+    elif (( rc != 3 )); then
+      return "$rc"
+    fi
+  elif [[ -n ${DEMIARCH_UPDATE_REEXEC:-} ]]; then
+    ok "now running Demiarch $(demiarch_version)"
+  fi
+  [[ -z $sync_only ]] || return 0
+
+  local before after
+  before=$(watched_versions)
+
+  # 2 and 3. Snapshot, then the system.
+  if (( pacman_step )); then
+    snapshot_pre
+    system_upgrade
+  fi
+
+  # 4. Converge to the (new) toolbox.
+  local converge_rc=0
+  if (( converge )); then
+    log "Converge"
+    DEMIARCH_NO_SUDO=1 "$DEMIARCH_ROOT/tools/converge" ${DRY_RUN:+--dry-run} || converge_rc=$?
+  fi
+  (( pacman_step )) && [[ -z $DRY_RUN ]] && snapshot_post
+
+  # 5. Reboot or not.
+  after=$(watched_versions)
+  reboot_check "$before" "$after"
+  if [[ -z $DRY_RUN ]]; then
+    state_set DEMIARCH_VERSION="$(demiarch_version)" DEMIARCH_UPDATED="$(date -Iseconds)"
+  fi
+  (( converge_rc == 0 )) || warn "converge reported problems; see above"
+  return "$converge_rc"
+}
+main "$@"

@@ -144,6 +144,8 @@ source "$HARDWARE_LIBRARY"
 DEMIARCH_ROOT=$REPOSITORY_DIRECTORY/core
 # shellcheck source=core/lib/packages.sh
 source "$DEMIARCH_ROOT/lib/packages.sh"
+# shellcheck source=core/lib/state.sh
+source "$DEMIARCH_ROOT/lib/state.sh"
 # shellcheck source=core/lib/wizard.sh
 source "$DEMIARCH_ROOT/lib/wizard.sh"
 if [[ -n ${DEMIARCH_LOCAL_CONF:-} ]]; then
@@ -655,6 +657,9 @@ $HW_NVIDIA_DRIVER"
   echo "  Initramfs: the btrfs hook is added"
   echo "  Bootloader: Limine, root=UUID=<new btrfs> rootflags=subvol=@ rw"
   echo "  Toolbox: core/ copied to /usr/local/lib/demiarch, demiarch linked into /usr/local/bin"
+  echo "  Machine state: /etc/demiarch/state.conf (desktop $DEMIARCH_PROFILE, account \
+${DEMIARCH_USER:-<asked>}, updates follow ${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF})"
+  echo "  Later: demiarch update brings the toolbox, the system and the desktop up to date"
   if [[ $DEMIARCH_PROFILE == none ]]; then
     echo "  Desktop: none. The new system boots to a text login."
   else
@@ -810,10 +815,20 @@ hardware_conf > /mnt/etc/demiarch/hardware.conf
 if [[ -n ${DEMIARCH_LOCAL_CONF:-} ]]; then
   install -m 644 "$DEMIARCH_LOCAL_CONF" /mnt/etc/demiarch/local.conf
 fi
-install -d /mnt/usr/local/lib/demiarch /mnt/usr/local/bin
-cp -a "$REPOSITORY_DIRECTORY"/core/{VERSION,bin,lib,tools,packages,desktops} \
-  /mnt/usr/local/lib/demiarch/
+# The toolbox is root's: demiarch update replaces it as a whole, and nobody else writes it.
+install -d /mnt/usr/local/bin
+toolbox_copy "$REPOSITORY_DIRECTORY/core" /mnt/usr/local/lib/demiarch
 ln -sf ../lib/demiarch/bin/demiarch /mnt/usr/local/bin/demiarch
+# What this machine is, for demiarch update and demiarch converge later.
+state_text \
+  DEMIARCH_PROFILE="$DEMIARCH_PROFILE" \
+  DEMIARCH_USER="$DEMIARCH_USER" \
+  DEMIARCH_REPO_URL="${DEMIARCH_REPO_URL:-$DEMIARCH_DEFAULT_REPO_URL}" \
+  DEMIARCH_REF="${DEMIARCH_REF:-$DEMIARCH_DEFAULT_REF}" \
+  DEMIARCH_VERSION="$(tr -d '\n' < "$REPOSITORY_DIRECTORY/core/VERSION")" \
+  DEMIARCH_RELEASE="${DEMIARCH_RELEASE:-}" \
+  DEMIARCH_INSTALLED="$(date -Iseconds)" > /mnt/etc/demiarch/state.conf
+chmod 644 /mnt/etc/demiarch/state.conf
 
 # ──────────────────────────────────────────────────────────────────────────────── bootloader ──
 # Limine on UEFI: copy the EFI binary to the ESP, which is mounted at /boot, and write

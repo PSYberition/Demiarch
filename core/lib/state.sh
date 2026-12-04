@@ -1,0 +1,147 @@
+# shellcheck shell=bash
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+# What this machine was installed as, so demiarch update and demiarch converge know what to
+# bring up to date. Source after common.sh:
+#   source "$DEMIARCH_ROOT/lib/state.sh"
+#
+# The installer writes /etc/demiarch/state.conf, plain KEY="value" lines:
+#
+#   DEMIARCH_PROFILE="standard"        the desktop: standard, tiling or none
+#   DEMIARCH_USER="alex"               the account that receives the desktop config
+#   DEMIARCH_REPO_URL="https://github.com/PSYberition/Demiarch"
+#   DEMIARCH_REF="main"                the branch or tag demiarch update follows
+#   DEMIARCH_VERSION="0.1.6"           the toolbox version now in place
+#   DEMIARCH_RELEASE="v0.1.6"          the release it came from, when known
+#   DEMIARCH_COMMIT="<sha>"            the commit it came from, when known
+#   DEMIARCH_INSTALLED="2026-12-03T21:00:00-08:00"
+#   DEMIARCH_UPDATED="..."             the last demiarch update
+#
+# Machines installed before this file existed have none. Then the profile and the account are
+# worked out from the links in the account's ~/.config/hypr, and converge writes the file the
+# first time it runs for real.
+#
+# DEMIARCH_DESTDIR puts every system file Demiarch manages under another directory. The tests
+# use it; on a real machine it is empty.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+
+DEMIARCH_DEFAULT_REPO_URL=https://github.com/PSYberition/Demiarch
+DEMIARCH_DEFAULT_REF=main
+: "${DEMIARCH_DESTDIR:=}"
+
+# The toolbox on an installed system, and the parts of core/ that go into it. tests/ stays in
+# the repo.
+DEMIARCH_TOOLBOX_DIR=${DEMIARCH_TOOLBOX_DIR:-/usr/local/lib/demiarch}
+DEMIARCH_TOOLBOX_PARTS="VERSION bin lib tools packages desktops converge.d"
+
+state_file() {
+  printf '%s' "${DEMIARCH_STATE_FILE:-$DEMIARCH_DESTDIR/etc/demiarch/state.conf}"
+}
+
+# state_get KEY: one value from the state file. Empty, and false, when it is not there. Read
+# as text, never sourced.
+state_get() {
+  local file line value
+  file=$(state_file)
+  [[ -f $file ]] || return 1
+  line=$(grep -m 1 -E "^$1=" "$file" || true)
+  [[ -n $line ]] || return 1
+  value=${line#*=}
+  if [[ $value == \"*\" ]]; then value=${value#\"}; value=${value%\"}; fi
+  printf '%s' "$value"
+}
+
+# state_text KEY=VALUE...: the whole file, with a header.
+state_text() {
+  local pair
+  echo '# Written by Demiarch. demiarch update and demiarch converge read this to know what'
+  echo '# this machine is. Change DEMIARCH_PROFILE or DEMIARCH_REF here, or pass --profile and'
+  echo '# --ref, to switch.'
+  for pair in "$@"; do
+    [[ $pair == *=* ]] || continue
+    printf '%s="%s"\n' "${pair%%=*}" "${pair#*=}"
+  done
+}
+
+# state_set KEY=VALUE...: change some keys and keep the rest. Written to a temporary file
+# and renamed, so a cut-off run never leaves half a file.
+state_set() {
+  local file key pair line tmp
+  local -a keys=() pairs=()
+  file=$(state_file)
+  for pair in "$@"; do keys+=("${pair%%=*}"); done
+  if [[ -f $file ]]; then
+    while IFS= read -r line; do
+      [[ $line =~ ^([A-Z_][A-Z0-9_]*)= ]] || continue
+      key=${BASH_REMATCH[1]}
+      [[ " ${keys[*]} " == *" $key "* ]] && continue
+      line=${line#*=}
+      if [[ $line == \"*\" ]]; then line=${line#\"}; line=${line%\"}; fi
+      pairs+=("$key=$line")
+    done < "$file"
+  fi
+  pairs+=("$@")
+  install -d -m 755 "$(dirname "$file")"
+  tmp=$(mktemp "$file.XXXXXX")
+  state_text "${pairs[@]}" > "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$file"
+}
+
+# state_home_of USER: the account's home, or nothing.
+state_home_of() { getent passwd "$1" 2>/dev/null | cut -d: -f6; }
+
+# state_profile_from_home HOME: standard or tiling, read from where ~/.config/hypr/mode.lua
+# points. Nothing when there is no Demiarch desktop there.
+state_profile_from_home() {
+  local target
+  target=$(readlink "$1/.config/hypr/mode.lua" 2>/dev/null) || return 1
+  case $target in
+    */desktops/standard/*)                 printf 'standard' ;;
+    */desktops/tiling/*|*/desktops/native/*) printf 'tiling' ;;
+    *) return 1 ;;
+  esac
+}
+
+# state_detect_user: the first normal account (uid 1000 and up) whose Hyprland config points
+# into the toolbox, else the first normal account that has a home folder.
+state_detect_user() {
+  local name uid home first=''
+  while IFS=: read -r name _ uid _ _ home _; do
+    (( uid >= 1000 && uid < 60000 )) || continue
+    [[ -d $home ]] || continue
+    [[ -n $first ]] || first=$name
+    if state_profile_from_home "$home" >/dev/null; then printf '%s' "$name"; return 0; fi
+  done < <(getent passwd 2>/dev/null)
+  [[ -n $first ]] || return 1
+  printf '%s' "$first"
+}
+
+# state_detect_profile USER: from that account's links, else standard when the Demiarch
+# Hyprland session is installed, else none.
+state_detect_profile() {
+  local home
+  home=$(state_home_of "${1:-}")
+  if [[ -n $home ]] && state_profile_from_home "$home"; then return 0; fi
+  if [[ -f $DEMIARCH_DESTDIR/usr/share/wayland-sessions/demiarch-hyprland.desktop ]]; then
+    printf 'standard'
+  else
+    printf 'none'
+  fi
+}
+
+# state_repo_url / state_ref: what demiarch update follows.
+state_repo_url() { state_get DEMIARCH_REPO_URL || printf '%s' "$DEMIARCH_DEFAULT_REPO_URL"; }
+state_ref()      { state_get DEMIARCH_REF || printf '%s' "$DEMIARCH_DEFAULT_REF"; }
+
+# toolbox_copy CORE DEST: copy the toolbox parts of a core/ directory into DEST, owned by
+# root when this runs as root, and writable only by root.
+toolbox_copy() {
+  local core=$1 dest=$2 part
+  install -d -m 755 "$dest"
+  for part in $DEMIARCH_TOOLBOX_PARTS; do
+    [[ -e $core/$part ]] || continue
+    cp -a "$core/$part" "$dest/"
+  done
+  if [[ $EUID -eq 0 ]]; then chown -R root:root "$dest"; fi
+  chmod -R go-w "$dest"
+}

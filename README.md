@@ -201,9 +201,41 @@ Built:
   installed system, otherwise `./hardware.conf`). `--dry-run` shows the
   file and where it would go. Needs no root except to write under `/etc`.
 
+- `demiarch update` — keep the machine current without a new USB stick.
+  It updates Demiarch itself from GitHub (`main` by default; `--ref TAG`
+  or `DEMIARCH_REF` in `/etc/demiarch/state.conf` to follow something
+  else), takes a snapper snapshot when snapper has a root config, runs
+  `pacman -Syu` (pacman asks first unless `--yes`), runs
+  `demiarch converge`, and says in plain words whether to reboot (new
+  kernel, graphics driver, microcode, systemd or glibc). The installed
+  toolbox is replaced whole and the old one kept as
+  `/usr/local/lib/demiarch.previous`; `/etc/demiarch` is never touched.
+  `--dry-run` shows every step, `--sync-only` updates only Demiarch,
+  `--no-pacman` skips the system upgrade.
+- `demiarch converge` — make this machine match its toolbox: install the
+  desktop's new packages (official repositories only), enable its
+  services, relink its config into the account and rewrite the system
+  files Demiarch owns (the ly login, the Hyprland session). Anything that
+  already matches is left alone, so a second run changes nothing. A file
+  that differs, such as one edited by hand, is moved to
+  `~/.local/state/demiarch/backups/<time>/` or
+  `/var/lib/demiarch/backups/<time>/` before it is replaced. The hardware
+  layer `~/.config/hypr/hardware.lua` is kept. `--dry-run`,
+  `--profile NAME`, `--user NAME`, `--skip-packages`, `--skip-configs`.
+  Scripts in `core/converge.d/` run last, for machine-wide settings.
+
+The installer records the machine in `/etc/demiarch/state.conf`: the
+desktop, the account, the repository and ref to follow, and the version.
+A machine installed before that file existed is worked out from the
+account's `~/.config/hypr` links, and converge writes the file. Such a
+machine also has the old placeholder `demiarch update`; get the real one
+once with:
+
+    curl -fsSL https://github.com/PSYberition/Demiarch/archive/main.tar.gz \
+      | tar -xz -C /tmp && sudo /tmp/Demiarch-main/core/bin/demiarch update
+
 Not built yet (each tool exists and says so): `demiarch setup`,
-`demiarch converge`, `demiarch drift`, `demiarch update`, and
-`demiarch rollback`.
+`demiarch drift`, and `demiarch rollback`.
 
 Optional personal overrides live in `/etc/demiarch/local.conf`.
 `LIB32_DRIVERS="no"` there leaves out the 32-bit graphics drivers.
@@ -289,6 +321,7 @@ core/tests/run-bootstrap-tests.sh
 core/tests/run-aur-tests.sh
 core/tests/run-wizard-tests.sh
 core/tests/run-iso-tests.sh
+core/tests/run-update-tests.sh
 shellcheck -x install.sh core/install.sh core/bin/demiarch core/lib/*.sh \
   core/tools/* core/tests/*.sh core/desktops/shared/hypr/*.sh \
   iso/build.sh iso/profiledef.sh iso/overlay/airootfs/usr/local/bin/demiarch-live

@@ -99,6 +99,9 @@ $actual_sha256. Nothing was changed."
 
   # With curl | bash, standard input is the pipe that carried this script. Give the installer
   # the terminal instead, so nothing it runs reads from the empty pipe.
+  # The installer records which release it came from, for demiarch update later.
+  if [[ -z ${DEMIARCH_TARBALL_URL:-} ]]; then export DEMIARCH_RELEASE=$release_tag; fi
+
   local exit_code=0
   say "Starting the Demiarch installer"
   if { : < /dev/tty; } 2>/dev/null; then

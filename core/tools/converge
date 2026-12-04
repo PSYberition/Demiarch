@@ -2,7 +2,150 @@
 # title: Converge
 # summary: Make this machine match the repo
 # order: 30
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch converge                  bring packages and config in line with this toolbox
+#   demiarch converge --dry-run        say what would change, change nothing
+#   demiarch converge --profile NAME   use this desktop (standard, tiling or none), and save it
+#   demiarch converge --user NAME      put the desktop config in this account, and save it
+#   demiarch converge --skip-packages  leave packages alone
+#   demiarch converge --skip-configs   leave config files alone
+#
+# Converge makes this computer match the Demiarch toolbox it has now. It reads the desktop and
+# the account from /etc/demiarch/state.conf (written by the installer; older installs are
+# worked out from the account's ~/.config/hypr links). Then, for every package module of that
+# desktop, it installs packages the module lists that are missing (official repositories,
+# pacman --needed --noconfirm), enables its services, links its config files into the account
+# and writes the system files it owns, such as the ly login screen.
+#
+# Nothing that already matches is touched, so running it again changes nothing. A config file
+# that differs from the repo, for example one edited by hand, is moved into a backup folder
+# before it is replaced:
+#   the account's files  ~/.local/state/demiarch/backups/<time>/
+#   system files         /var/lib/demiarch/backups/<time>/
+# The hardware layer, ~/.config/hypr/hardware.lua, belongs to the computer and is kept.
+#
+# Last, every executable converge.d/*.sh in the toolbox runs, for settings that are not one
+# package's (see converge.d/README.md).
+#
+# demiarch update runs this after it updates the toolbox and the system. It needs root and
+# asks for sudo; a dry run does not.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 source "$DEMIARCH_ROOT/lib/common.sh"
+source "$DEMIARCH_ROOT/lib/packages.sh"
+source "$DEMIARCH_ROOT/lib/state.sh"
 
-not_built_yet "converge" ""
+usage() { awk '/^# ─/ { n++; next } n == 1 { sub(/^# ?/, ""); print } n > 1 { exit }' "$0"; }
+
+# run_hooks: the converge.d scripts, in name order. A failed one is reported, not fatal.
+run_hooks() {
+  local hook rc=0
+  for hook in "$DEMIARCH_ROOT"/converge.d/*.sh; do
+    [[ -f $hook && -x $hook ]] || continue
+    log "Extra step: $(basename "$hook" .sh)"
+    if ! bash "$hook"; then
+      warn "$(basename "$hook") failed; carrying on with the rest"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+main() {
+  local -a args=("$@")
+  local profile='' user='' profile_from='' user_from=''
+  while (( $# )); do
+    case $1 in
+      -n|--dry-run)    export DEMIARCH_DRY_RUN=1 ;;
+      --profile)       profile=${2:-}
+                       [[ -n $profile ]] || { warn "--profile needs a name"; return 1; }
+                       profile_from=given; shift ;;
+      --user)          user=${2:-}
+                       [[ -n $user ]] || { warn "--user needs an account name"; return 1; }
+                       user_from=given; shift ;;
+      --skip-packages) export DEMIARCH_SKIP_PACKAGES=1 ;;
+      --skip-configs)  export DEMIARCH_SKIP_CONFIGS=1 ;;
+      -h|--help)       usage; return 0 ;;
+      *)               warn "unknown option $1"; usage >&2; return 1 ;;
+    esac
+    shift
+  done
+
+  if on_iso; then
+    die "this is the Arch ISO, not an installed system; install Demiarch first"
+  fi
+  # Packages and /etc need root. A dry run only reads, so it runs as anyone.
+  if [[ $EUID -ne 0 && -z ${DEMIARCH_DRY_RUN:-} && -z ${DEMIARCH_NO_SUDO:-} ]]; then
+    command -v sudo >/dev/null || die "this needs root. Run it as root: demiarch converge"
+    exec sudo "$DEMIARCH_ROOT/bin/demiarch" converge "${args[@]}"
+  fi
+
+  # Which account and which desktop: what was asked, else what was saved, else what is there.
+  if [[ -z $user ]]; then
+    if user=$(state_get DEMIARCH_USER) && [[ -n $user ]]; then user_from=saved
+    elif user=$(state_detect_user); then user_from=detected
+    else user=''
+    fi
+  fi
+  if [[ -z $profile ]]; then
+    if profile=$(state_get DEMIARCH_PROFILE) && [[ -n $profile ]]; then profile_from=saved
+    else profile=$(state_detect_profile "$user"); profile_from=detected
+    fi
+  fi
+  profile=$(desktop_profile_name "$profile")
+  if [[ $profile != none ]]; then
+    [[ -n $user ]] || die "no account found for the desktop config; pass --user NAME"
+    getent passwd "$user" >/dev/null || die "there is no account named $user"
+    local reason
+    reason=$(desktop_profile_ready "$profile") || die "$reason"
+  fi
+  export DEMIARCH_USER=$user DEMIARCH_PROFILE=$profile DEMIARCH_ASSUME_YES=1
+  managed_stamp >/dev/null
+
+  log "Converge: Demiarch $(demiarch_version)"
+  printf '  Desktop: %s (%s)\n' "$profile" "$profile_from"
+  printf '  Account: %s (%s)\n' "${user:-none}" "${user_from:-none}"
+  [[ -z ${DEMIARCH_SKIP_PACKAGES:-} ]] || echo "  Packages: left alone (--skip-packages)"
+  [[ -z ${DEMIARCH_SKIP_CONFIGS:-} ]] || echo "  Config files: left alone (--skip-configs)"
+  [[ -z ${DEMIARCH_DRY_RUN:-} ]] || echo "  Dry run: nothing is changed."
+
+  local rc=0 module
+  if [[ $profile == none ]]; then
+    ok "no desktop on this machine, so there are no desktop packages or config to check"
+  else
+    for module in $(desktop_profile_modules "$profile"); do
+      module_install "$module" || rc=1
+    done
+  fi
+  run_hooks || rc=1
+
+  # Save what this machine is, so the next run does not have to guess.
+  if [[ -z ${DEMIARCH_DRY_RUN:-} ]]; then
+    local -a keep=()
+    state_get DEMIARCH_REPO_URL >/dev/null || keep+=("DEMIARCH_REPO_URL=$(state_repo_url)")
+    state_get DEMIARCH_REF >/dev/null || keep+=("DEMIARCH_REF=$(state_ref)")
+    state_set DEMIARCH_PROFILE="$profile" DEMIARCH_USER="$user" \
+      DEMIARCH_VERSION="$(demiarch_version)" "${keep[@]}" \
+      DEMIARCH_CONVERGED="$(date -Iseconds)"
+  fi
+
+  log "Summary"
+  if (( MANAGED_CHANGED == 0 )); then
+    ok "config already up to date ($MANAGED_SAME files and links checked)"
+  elif [[ -n ${DEMIARCH_DRY_RUN:-} ]]; then
+    printf '  %s files or links would change, %s are up to date.\n' \
+      "$MANAGED_CHANGED" "$MANAGED_SAME"
+  else
+    printf '  %s files or links changed, %s were already up to date.\n' \
+      "$MANAGED_CHANGED" "$MANAGED_SAME"
+  fi
+  if (( MANAGED_BACKED_UP )); then
+    printf '  %s old files were backed up (backup time %s), under\n' \
+      "$MANAGED_BACKED_UP" "$DEMIARCH_BACKUP_STAMP"
+    printf '    %s\n' "${user:+~$user/.local/state/demiarch/backups/}" \
+      "$DEMIARCH_DESTDIR/var/lib/demiarch/backups/"
+  fi
+  if (( rc )); then warn "some steps failed; see above. Running it again retries them."; fi
+  return "$rc"
+}
+main "$@"
