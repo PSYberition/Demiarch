@@ -102,6 +102,28 @@ modes_differ() {
 }
 
 # Games, Steam, dialogs and Picture-in-Picture have rules both desktops share.
+# Kitty is special on the standard desktop: remembered sizes would open it huge.
+kitty_does_not_remember_size() {
+  local rules=$repo/desktops/shared/hypr/rules.lua
+  grep -q 'persistent_size = true' "$repo/desktops/standard/mode.lua" || return 1
+  ! grep -q 'persistent_size' "$repo/desktops/tiling/mode.lua" || return 1
+  # One shared rule, class exactly kitty, turns remembered sizes off and does not
+  # float or size the window, so the tiling desktop still tiles it.
+  awk '
+    /hl.window_rule\(\{/ { buf = $0; block = 1; next }
+    block { buf = buf "\n" $0 }
+    block && /\}\)/ {
+      if (buf ~ /class = "\^kitty\$"/) {
+        found = 1
+        if (buf ~ /persistent_size = false/ && buf !~ /float = true/ && buf !~ /size = \{/)
+          ok = 1
+      }
+      block = 0
+    }
+    END { exit !(found && ok) }
+  ' "$rules"
+}
+
 rules_cover_everyday_apps() {
   local rules=$repo/desktops/shared/hypr/rules.lua visuals=$repo/desktops/shared/hypr/visuals.lua
   grep -q 'steam_app_' "$rules" && grep -q 'gamescope' "$rules" && grep -q 'immediate = true' "$rules" \
@@ -231,6 +253,7 @@ check "standard and tiling list real modules and real files" profiles_ok
 check "the entry file pulls in every small layer, and each is linked" layers_ok
 check "standard floats with Alt+Tab; tiling uses berition's layout and keys" modes_differ
 check "rules cover games, Steam, dialogs, Picture-in-Picture and Xwayland" rules_cover_everyday_apps
+check "kitty does not remember a huge size on the standard desktop" kitty_does_not_remember_size
 check "nvidia hardware layer has the graphics environment and both monitors" machine_nvidia
 check "a virtual machine gets software rendering and no nvidia environment" machine_virtual
 check "a laptop hardware layer uses the keymap and reverses touchpad scrolling" machine_laptop_touchpad

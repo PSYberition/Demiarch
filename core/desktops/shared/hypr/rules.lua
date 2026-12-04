@@ -61,6 +61,17 @@ hl.window_rule({
   min_size = { 1, 1 },
 })
 
+-- ── Terminal ──────────────────────────────────────────────────────────────────────────────
+-- The standard desktop remembers each app's size (persistent_size). Kitty keeps a huge
+-- size if it was ever maximised or stretched, so it starts at the default size every
+-- time instead. This only turns remembered sizes off; the standard desktop still floats
+-- and centres it. The tiling desktop is unchanged: kitty still tiles.
+hl.window_rule({
+  name = "kitty-fresh-size",
+  match = { class = "^kitty$" },
+  persistent_size = false,
+})
+
 -- ── Dialogs ───────────────────────────────────────────────────────────────────────────────
 hl.window_rule({ name = "dialogs-float", match = { modal = true }, float = true, center = true })
 -- File pickers (GTK portal and in-app), with a comfortable size.

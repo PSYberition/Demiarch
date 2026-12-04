@@ -11,7 +11,7 @@ hl.config({
 })
 
 -- Every window floats, centred, at a comfortable size it remembers per app. Dialogs,
--- games, Steam and Picture-in-Picture get their own rules in rules.lua, which wins.
+-- games, Steam, kitty and Picture-in-Picture get their own rules in rules.lua, which wins.
 hl.window_rule({ name = "standard-float", match = { class = ".*" }, float = true, center = true })
 hl.window_rule({
   name = "standard-size",
