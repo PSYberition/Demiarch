@@ -72,6 +72,14 @@ hl.window_rule({
   persistent_size = false,
 })
 
+-- The screensaver: a fullscreen kitty per screen, started by hypridle (screensaver.sh).
+hl.window_rule({
+  name = "screensaver",
+  match = { class = "^demiarch-screensaver$" },
+  fullscreen = true,
+  idle_inhibit = "none",
+})
+
 -- ── Dialogs ───────────────────────────────────────────────────────────────────────────────
 hl.window_rule({ name = "dialogs-float", match = { modal = true }, float = true, center = true })
 -- File pickers (GTK portal and in-app), with a comfortable size.

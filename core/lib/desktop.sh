@@ -438,7 +438,7 @@ desktop_install_hyprland() {
 desktop_ly_setup() {
   local src=$DEMIARCH_ROOT/packages/ly/config.ini
   [[ -f $src ]] || die "missing the default ly config: $src"
-  # The Tokyo Night colormix login.
+  # The violet colormix login, in the wallpaper palette.
   managed_file "$src" "$DEMIARCH_DESTDIR/etc/ly/config.ini" 644
   # ly@tty2.service already Conflicts= with getty on the same TTY; disabling getty avoids a
   # race. Disable a leftover sddm unit if an older install still has it, so only ly greets.
@@ -446,6 +446,18 @@ desktop_ly_setup() {
   if [[ -e $DEMIARCH_DESTDIR/usr/lib/systemd/system/sddm.service ]]; then
     desktop_disable_unit sddm.service
   fi
+  desktop_quiet_console
+}
+
+# desktop_quiet_console: kernel messages (an AMD-Vi or USB notice, say) stay in the journal
+# instead of printing over the login screen. Only errors worse than "error" reach the console.
+# A sysctl drop-in, so no boot loader edit; applied now on a running system.
+desktop_quiet_console() {
+  local file=$DEMIARCH_DESTDIR/etc/sysctl.d/20-demiarch-quiet-printk.conf
+  printf '# Demiarch: keep kernel messages off the console (they print over the login screen).\nkernel.printk = 3 3 3 3\n' \
+    | managed_text "$file" 644
+  [[ -n ${DEMIARCH_DRY_RUN:-} || -n ${DEMIARCH_DESTDIR:-} ]] && return 0
+  as_root sysctl -q --system >/dev/null 2>&1 || true
 }
 
 # desktop_disable_unit UNIT: disable a system unit unless it already is.

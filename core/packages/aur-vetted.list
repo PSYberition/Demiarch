@@ -11,3 +11,4 @@
 # maintains it, and say why in the third column.
 # ──────────────────────────────────────────────────────────────────────────────────────────────
 brave-origin-bin  brave  Brave's own package (aur-release@brave.com); repackages the official, checksummed release zip from github.com/brave/brave-browser, nothing is compiled
+python-terminaltexteffects  Dominiquini  Builds the tagged release tarball of github.com/ChrisBuilds/terminaltexteffects (b2sum pinned) with python-build into a wheel; pure Python, no install script, nothing downloaded at build time

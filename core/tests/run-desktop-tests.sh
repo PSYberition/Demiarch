@@ -236,9 +236,9 @@ ly_replaces_sddm() {
   [[ -f $repo/packages/ly/config.ini ]] || return 1
   grep -q '^animation = colormix$' "$repo/packages/ly/config.ini" || return 1
   grep -q '^bigclock = en$' "$repo/packages/ly/config.ini" || return 1
-  grep -q '^border_fg = 0x007aa2f7$' "$repo/packages/ly/config.ini" || return 1
-  grep -q '^fg = 0x00c0caf5$' "$repo/packages/ly/config.ini" || return 1
-  grep -q '^colormix_col1 = 0x001a1b26$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^border_fg = 0x00b9a8f7$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^fg = 0x00e4e1e9$' "$repo/packages/ly/config.ini" || return 1
+  grep -q '^colormix_col1 = 0x00141218$' "$repo/packages/ly/config.ini" || return 1
   grep -qF 'waylandsessions = /usr/share/wayland-sessions' "$repo/packages/ly/config.ini" || return 1
   # shellcheck disable=SC2016  # a literal $, not an expansion
   ! grep -Eq '\$(PREFIX_DIRECTORY|CONFIG_DIRECTORY|PLATFORM_SHUTDOWN_ARG)' "$repo/packages/ly/config.ini" || return 1
@@ -340,6 +340,38 @@ plugins_ok() {
   [[ -x $script ]]
 }
 
+
+# The screensaver comes first, then the lock, then the screen goes off; one lock path only.
+idle_order() {
+  local name idle=$repo/desktops/shared/hypr/hypridle.conf
+  for name in standard tiling; do
+    [[ " $(desktop_profile_modules "$name") " == *" screensaver "* ]] || return 1
+  done
+  [[ $(module_get screensaver aur) == python-terminaltexteffects ]] || return 1
+  grep -q '^python-terminaltexteffects ' "$repo/packages/aur-vetted.list" || return 1
+  [[ -x $repo/desktops/shared/hypr/screensaver.sh && -s $repo/desktops/shared/hypr/screensaver.txt ]] || return 1
+  [[ $(module_get screensaver links) == *screensaver-small.txt* ]] || return 1
+  (( $(LC_ALL=C.UTF-8 wc -L < "$repo/desktops/shared/hypr/screensaver.txt") <= 90 )) || return 1
+  [[ $(grep -oE '^ *timeout = [0-9]+' "$idle" | awk '{printf "%s ", $3}') == "300 600 660 900 " ]] || return 1
+  grep -q 'screensaver.sh start' "$idle" && grep -q 'inhibit_sleep = 3' "$idle" \
+    && grep -q 'after_sleep_cmd = .*hl.dsp.dpms' "$idle" || return 1
+  ! grep -q 'exec_cmd("hyprlock")' "$repo"/desktops/*/mode.lua || return 1
+  grep -q 'allow_session_lock_restore = true' "$repo/desktops/shared/hypr/visuals.lua" \
+    && grep -q 'demiarch-screensaver' "$repo/desktops/shared/hypr/rules.lua"
+}
+
+# Kernel messages stay off the console (they printed over the ly login).
+quiet_console() {
+  local dest
+  dest=$(mktemp -d)
+  (as_root() { "$@"; }; DEMIARCH_DESTDIR=$dest desktop_quiet_console >/dev/null 2>&1) || true
+  grep -qx 'kernel.printk = 3 3 3 3' "$dest/etc/sysctl.d/20-demiarch-quiet-printk.conf"
+  local rc=$?
+  chmod -R u+w "$dest" 2>/dev/null; rm -rf "$dest" 2>/dev/null
+
+  return "$rc"
+}
+
 check "module files have a title and a description" module_files_ok
 check "steam.conf asks for multilib and detected 32-bit graphics" steam_file_ok
 check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
@@ -360,6 +392,8 @@ check "a dry run links every file and writes the hardware layer" dry_run_links
 check "the desktops use ly instead of SDDM" ly_replaces_sddm
 check "Brave Origin is the browser, from the vetted AUR package, with no sudo rules" brave_is_the_browser
 check "the browser color helper accepts only a color and fixes loose policy folders" browser_color_helper
+check "screensaver, then lock, then screen off; one lock path" idle_order
+check "kernel messages stay off the login console" quiet_console
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
 check "both desktops get PSY's plugins, standard adds title bars, all guarded" plugins_ok
 

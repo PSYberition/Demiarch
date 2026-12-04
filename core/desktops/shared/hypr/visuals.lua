@@ -72,6 +72,10 @@ hl.config({
     force_default_wallpaper = 0,
     disable_hyprland_logo = false,
     disable_splash_rendering = true,
+    -- If the lock screen ever crashes, a new hyprlock can take the lock over again
+    -- (from a TTY: hyprctl --instance 0 dispatch 'hl.dsp.exec_cmd("hyprlock")') instead of a
+    -- dead session.
+    allow_session_lock_restore = true,
   },
 
   ecosystem = {

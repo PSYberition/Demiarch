@@ -81,6 +81,10 @@ launcher, and browser toolbar recolor to match. With no wallpapers yet, the
 Demiarch default wallpaper is shown and the colors come from it.
 Super+Alt+C takes the colors from what is on the screen instead.
 
+Left alone, the computer shows the animated dAh logo after five minutes
+(like Omarchy's screensaver; any key ends it), locks at ten, turns the
+screen off at eleven, and suspends at fifteen.
+
 On the first login a terminal offers to build a few Hyprland plugins: a
 moving cursor, a focus slide, an extra border, and, on the standard desktop,
 title bars with minimize, maximize, and close. It asks for your password

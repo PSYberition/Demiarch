@@ -26,7 +26,7 @@ hl.bind("SUPER + R", hl.dsp.exec_cmd("wofi --show drun"))
 hl.bind("SUPER + E", hl.dsp.window.float({ action = "toggle" }))
 hl.bind("SUPER + M", hl.dsp.layout("addmaster"))
 hl.bind("SUPER + CTRL + M", hl.dsp.layout("removemaster"))
-hl.bind("SUPER + ALT + L", hl.dsp.exec_cmd("hyprlock"))
+hl.bind("SUPER + ALT + L", hl.dsp.exec_cmd("loginctl lock-session"))
 
 -- Focus with H/J/K/L, swap with the arrows
 hl.bind("SUPER + H", hl.dsp.focus({ direction = "l" }))
