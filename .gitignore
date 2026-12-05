@@ -8,3 +8,8 @@
 *.swp
 *.swo
 .DS_Store
+
+# Grok Bot is built on each machine from the official download; never commit the app.
+*.deb
+*.asar
+*.pkg.tar.*

@@ -73,13 +73,18 @@ The installer offers three options:
   keyboard, with a bar along the top. Super+B hides or shows the bar.
 - **No desktop** — the base system only, with a text login.
 
-Both desktops include a terminal, the Brave Origin browser, a file manager,
-a launcher, a lock screen, and notifications. The desktop takes its colors
+Both desktops include a terminal, the Brave Origin browser, the Grok Bot
+app, a file manager, a launcher, a lock screen, and notifications. The desktop takes its colors
 from your wallpaper: put pictures in `~/Pictures/wallpapers` and press
 Super+Alt+B for the next one, and the borders, terminal, bar, notifications,
 launcher, and browser toolbar recolor to match. With no wallpapers yet, the
 Demiarch default wallpaper is shown and the colors come from it.
 Super+Alt+C takes the colors from what is on the screen instead.
+
+Grok Bot starts at login on workspace 3 and opens with Super+G. It is built
+on your computer from the official Linux download (the `grok-bot-bin`
+package, from the files in `core/packages/grok-bot/`, with a tray icon), and
+`demiarch update` keeps it current. See "Grok Bot" below for how that works.
 
 Left alone, the computer shows the animated dAh logo after five minutes
 (like Omarchy's screensaver; any key ends it), locks at ten, turns the
@@ -291,6 +296,43 @@ settings in `plugins.lua` and the standard `mode.lua` only apply when the
 plugin is loaded, so a machine without them has a working desktop. After a
 Hyprland upgrade, `demiarch update` rebuilds them.
 
+### Grok Bot
+
+Grok Bot is a default app on both desktops. Nothing from the AUR and no
+binary is stored in this repository; `core/packages/grok-bot/` holds only the
+packaging recipe (a PKGBUILD for `grok-bot-bin`, a launcher, a tray helper and
+`extract-asar.py`, shared under the 0BSD license in that folder). On install,
+`demiarch converge` and `demiarch update` run `demiarch-grok-bot-update`, which:
+
+1. reads Cursor's release feed over HTTPS and accepts it only if the version
+   is digits and dots, the commit is 40 hex digits, and the `.deb` address is
+   exactly `https://downloads.cursor.com/grokbot/stable/<commit>/linux/x64/grok-bot_<version>_amd64.deb`;
+2. does nothing when the installed `grok-bot-bin` is that version or newer;
+3. downloads the official `.deb` into `~/.cache/demiarch/grok-bot-bin`,
+   writes its version, commit and SHA-256 into a copy of the PKGBUILD, and
+   runs `makepkg` as your account, never as root;
+4. installs it with `pacman -U`, which asks first (sudo asks for your
+   password; there is no passwordless sudo rule).
+
+The checksum is taken from the download itself, so what protects it is the
+fixed HTTPS address on Cursor's own host, not a published checksum. If
+anything fails (no network, an odd feed, a failed build), Demiarch prints a
+warning and carries on; the next `demiarch update` tries again. Run it by
+hand with `demiarch grok-bot` (`--build-only`, `--force`).
+
+The package ships an AppArmor profile (`/etc/apparmor.d/grok-bot`), used only
+when AppArmor is on, which Arch does not do by default. It marks
+`chrome-sandbox` setuid root only when the kernel has no user namespaces (for
+example `linux-hardened`); on the stock kernel it is not setuid. It also
+installs `/usr/bin/grok-bot` (with `sand` as a link) and a tray icon.
+
+A hand-copied `~/.local/bin/update-grok-bot` is replaced by a link to the
+Demiarch updater (same options; the old file goes to
+`~/.local/state/demiarch/backups/`). The package name is the same
+(`grok-bot-bin`), so pacman sees one package and an install that is already
+current is left alone. The old build folder `~/.local/src/grok-bot-bin` is no
+longer used and can be deleted.
+
 ### The AUR, on purpose
 
 The AUR is a big part of what makes Arch useful, so Demiarch uses it, but
@@ -376,6 +418,7 @@ The quick tests run from a checkout, need no root, and never touch a disk:
 core/tests/run-*-tests.sh
 shellcheck -x install.sh core/install.sh core/bin/demiarch core/lib/*.sh \
   core/tools/* core/tests/*.sh core/desktops/shared/hypr/*.sh \
+  core/packages/grok-bot/demiarch-grok-bot-update \
   iso/build.sh iso/profiledef.sh iso/overlay/airootfs/usr/local/bin/demiarch-live
 ```
 

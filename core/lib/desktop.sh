@@ -582,6 +582,19 @@ desktop_as_user() {
 }
 
 # ───────────────────────────────────────────────────────────────────────── wallpaper colors ──
+# desktop_grok_bot_setup: what the grok-bot module runs after its build tools are in place.
+# Builds the app from Cursor's official download, or updates it, as the account. A problem
+# (no network, an odd release feed, a failed build) is a warning, never a failed install.
+desktop_grok_bot_setup() {
+  local helper=$DEMIARCH_ROOT/packages/grok-bot/demiarch-grok-bot-update
+  [[ -n ${DEMIARCH_SKIP_PACKAGES:-} ]] && return 0
+  [[ -x $helper ]] || { warn "the Grok Bot updater is missing: $helper"; return 0; }
+  if ! bash "$helper"; then
+    warn "Grok Bot was not installed or updated this time; demiarch converge tries again"
+  fi
+  return 0
+}
+
 # desktop_colors_setup: what the matugen module runs. The color files matugen rewrites are the
 # account's own (real files, not links into the toolbox), so the first copy comes from the
 # toolbox here, berition's palette, and only when there is none yet.

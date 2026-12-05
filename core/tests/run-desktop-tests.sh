@@ -372,6 +372,144 @@ quiet_console() {
   return "$rc"
 }
 
+
+# ─────────────────────────────────────────────────────────────────────────────────── Grok Bot ──
+# Grok Bot is a default app on both desktops: a vendored PKGBUILD (no AUR), an updater that runs
+# from converge, an autostart, a workspace 3 rule and Super+G.
+grok_bot_wired() {
+  local name dir=$repo/packages/grok-bot dep file binds
+  for name in standard tiling; do
+    [[ " $(desktop_profile_modules "$name") " == *" grok-bot "* ]] || return 1
+  done
+  [[ $(module_get grok-bot setup) == desktop_grok_bot_setup && -z $(module_get grok-bot aur) ]] || return 1
+  [[ -x $dir/demiarch-grok-bot-update && -x $repo/tools/grok-bot ]] || return 1
+  # The module installs everything the PKGBUILD needs to build and to run.
+  while IFS= read -r dep; do
+    [[ " $(module_get grok-bot repo) " == *" $dep "* ]] || { echo "module lacks $dep" >&2; return 1; }
+  done < <(sed -n '/^depends=(/,/^)/p;/^makedepends=/p' "$dir/PKGBUILD" | grep -oE "[a-z][a-z0-9-]+" | grep -vE '^(depends|makedepends)$')
+  # The files the PKGBUILD pins are the files in the repo.
+  for file in grok-bot.sh linux-tray.cjs extract-asar.py; do
+    grep -q "$(sha256sum "$dir/$file" | cut -d' ' -f1)" "$dir/PKGBUILD" || return 1
+  done
+  grep -q '^pkgname=grok-bot-bin$' "$dir/PKGBUILD" && [[ -s $dir/LICENSE ]] || return 1
+  binds=$repo/desktops/shared/hypr/binds.lua
+  [[ $(grep -c 'SUPER + G"' "$binds") == 1 ]] || return 1
+  ! grep -rn 'SUPER + G"' "$repo"/desktops/standard "$repo"/desktops/tiling "$repo"/desktops/shared/hypr/plugins.lua || return 1
+  grep -q 'command -v grok-bot' "$repo/desktops/shared/hypr/autostart.lua" \
+    && grep -q 'class = "^(grok-bot)$"' "$repo/desktops/shared/hypr/rules.lua" \
+    && grep -q 'workspace = "3 silent"' "$repo/desktops/shared/hypr/rules.lua" \
+    && grep -q 'Super + G' "$repo/desktops/standard/cheatsheet.txt" \
+    && grep -q 'Super + G' "$repo/desktops/tiling/cheatsheet.txt"
+}
+
+# The app itself is never in the repo: no .deb, no asar, no package, no compiled program.
+grok_bot_not_shipped() {
+  local file
+  [[ -z $(find "$repo/.." -path '*/.git' -prune -o \( -name '*.deb' -o -name '*.asar' -o -name '*.pkg.tar.*' -o -name 'chrome-sandbox' \) -print | head -n1) ]] || return 1
+  while IFS= read -r file; do
+    [[ $(head -c 4 "$file") == $'\x7fELF' ]] && return 1
+  done < <(find "$repo/packages/grok-bot" -type f)
+  grep -q 'downloads.cursor.com' "$repo/packages/grok-bot/demiarch-grok-bot-update"
+}
+
+# gb_stubs DIR: fake curl, pacman, makepkg and friends, so the updater runs with no network.
+gb_stubs() {
+  local d=$1
+  mkdir -p "$d"
+  cat > "$d/curl" <<'STUB'
+#!/usr/bin/env bash
+echo "curl $*" >> "$GB_LOG"
+for a in "$@"; do [[ $a == *api2.cursor.sh* ]] && { cat "$GB_FEED"; exit 0; }; done
+while (( $# )); do [[ $1 == --output ]] && { printf debdata > "$2"; exit 0; }; shift; done
+exit 1
+STUB
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$d/bsdtar"
+  cat > "$d/makepkg" <<'STUB'
+#!/usr/bin/env bash
+echo "makepkg $* (as $(id -un))" >> "$GB_LOG"
+v=$(sed -n 's/^pkgver=//p' PKGBUILD); r=$(sed -n 's/^pkgrel=//p' PKGBUILD)
+pkg=$PWD/grok-bot-bin-$v-$r-x86_64.pkg.tar.zst
+case $1 in --packagelist) echo "$pkg" ;; *) : > "$pkg" ;; esac
+STUB
+  cat > "$d/pacman" <<'STUB'
+#!/usr/bin/env bash
+case $1 in
+  -Q) [[ -n ${GB_INSTALLED:-} ]] && echo "grok-bot-bin $GB_INSTALLED" || exit 1 ;;
+  -U) echo "pacman $*" >> "$GB_LOG" ;;
+esac
+STUB
+  # shellcheck disable=SC2016  # these are the stubs' own lines, written out as they are
+  printf '#!/usr/bin/env bash\necho "sudo $*" >> "$GB_LOG"\nexec "$@"\n' > "$d/sudo"
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\n[[ $1 == "$2" ]] && echo 0 || { [[ $(printf "%%s\\n%%s\\n" "$1" "$2" | sort -V | head -n1) == "$1" ]] && echo -1 || echo 1; }\n' > "$d/vercmp"
+  chmod +x "$d"/*
+}
+
+# gb_run INSTALLED FEEDFILE [ARGS]: run the updater with the stubs; output goes to $work/gb.out.
+gb_run() {
+  local installed=$1 feed=$2; shift 2
+  : > "$work/gb.log"
+  GB_LOG=$work/gb.log GB_FEED=$feed GB_INSTALLED=$installed HOME=$work/gbhome USER=$(id -un) \
+    PATH=$work/gbstub:$PATH DEMIARCH_ROOT=$repo \
+    bash "$repo/packages/grok-bot/demiarch-grok-bot-update" "$@" > "$work/gb.out" 2>&1
+}
+
+grok_bot_updater() {
+  local commit=0123456789abcdef0123456789abcdef01234567 good bad build
+  gb_stubs "$work/gbstub"
+  mkdir -p "$work/gbhome/.local/bin"
+  good=$work/feed-good.json bad=$work/feed-bad.json
+  printf '{"debUrl":"https://downloads.cursor.com/grokbot/stable/%s/linux/x64/grok-bot_9.8.7_amd64.deb","version":"9.8.7","commitSha":"%s"}' "$commit" "$commit" > "$good"
+
+  # Not installed yet: builds as the account, then installs with sudo pacman -U.
+  gb_run '' "$good" || return 1
+  build=$work/gbhome/.cache/demiarch/grok-bot-bin
+  grep -q '^pkgver=9.8.7$' "$build/PKGBUILD" && grep -q "^_commit=$commit$" "$build/PKGBUILD" \
+    && grep -q "$(printf debdata | sha256sum | cut -d' ' -f1)" "$build/PKGBUILD" || return 1
+  grep -q '^pkgver=1\.' "$repo/packages/grok-bot/PKGBUILD" || return 1   # the repo copy is untouched
+  grep -q 'makepkg -f' "$work/gb.log" && grep -q "^sudo pacman -U" "$work/gb.log" || return 1
+  ! grep -qE 'git|aur\.archlinux' "$work/gb.log" || return 1
+  # Already at that version, or newer: nothing is built or installed.
+  gb_run 9.8.7-1 "$good" || return 1
+  ! grep -qE 'makepkg|pacman -U' "$work/gb.log" || return 1
+  gb_run 10.0.0-2 "$good" || return 1
+  ! grep -qE 'makepkg|pacman -U' "$work/gb.log" || return 1
+  # An older one is replaced; --build-only builds but never installs.
+  gb_run 9.0.0-1 "$good" --build-only || return 1
+  grep -q makepkg "$work/gb.log" && ! grep -q 'pacman -U' "$work/gb.log" || return 1
+  # A dry run does not touch the network.
+  DEMIARCH_DRY_RUN=1 gb_run '' "$good" || return 1
+  ! grep -qE 'curl|makepkg' "$work/gb.log" || return 1
+  # Strict feed: a wrong host, a short commit or a missing field stops it before any download.
+  printf '{"debUrl":"https://evil.example/grok-bot_9.8.7_amd64.deb","version":"9.8.7","commitSha":"%s"}' "$commit" > "$bad"
+  ! gb_run '' "$bad" && ! grep -qE 'output|makepkg' "$work/gb.log" || return 1
+  printf '{"debUrl":"https://downloads.cursor.com/x","version":"9.8.7","commitSha":"abc"}' > "$bad"
+  ! gb_run '' "$bad" && ! grep -qE 'output|makepkg' "$work/gb.log" || return 1
+  printf '{"version":"9.8.7"}' > "$bad"
+  ! gb_run '' "$bad" && ! grep -qE 'output|makepkg' "$work/gb.log" || return 1
+  printf '{"debUrl":"https://downloads.cursor.com/grokbot/stable/%s/linux/x64/grok-bot_9.8.7_amd64.deb","version":"9.8.7; rm -rf ~","commitSha":"%s"}' "$commit" "$commit" > "$bad"
+  ! gb_run '' "$bad" && ! grep -qE 'output|makepkg' "$work/gb.log" || return 1
+}
+
+# A feed problem warns and the module step still succeeds, so install and update carry on.
+grok_bot_failure_is_soft() {
+  printf '{"version":"1"}' > "$work/feed-bad.json"
+  (
+    export GB_LOG=$work/gb.log GB_FEED=$work/feed-bad.json GB_INSTALLED='' HOME=$work/gbhome USER
+    USER=$(id -un) PATH=$work/gbstub:$PATH DEMIARCH_ROOT=$repo
+    desktop_grok_bot_setup
+  ) >/dev/null 2>&1
+}
+
+# A hand-copied update-grok-bot becomes a link to ours; the old file is kept in the backups.
+grok_bot_adopts_old_updater() {
+  local old=$work/gbhome/.local/bin/update-grok-bot
+  printf '#!/usr/bin/env bash\n# builds grok-bot-bin from the AUR clone\nsudo pacman -U x\n' > "$old"
+  gb_run 99.0.0-1 "$work/feed-good.json" || return 1
+  [[ -L $old && $(readlink "$old") == */packages/grok-bot/demiarch-grok-bot-update ]] || return 1
+  grep -rq 'AUR clone' "$work/gbhome/.local/state/demiarch/backups"
+}
+
 check "module files have a title and a description" module_files_ok
 check "steam.conf asks for multilib and detected 32-bit graphics" steam_file_ok
 check "steam on the nvidia desktop gets lib32-nvidia-utils" steam_nvidia
@@ -394,6 +532,11 @@ check "Brave Origin is the browser, from the vetted AUR package, with no sudo ru
 check "the browser color helper accepts only a color and fixes loose policy folders" browser_color_helper
 check "screensaver, then lock, then screen off; one lock path" idle_order
 check "kernel messages stay off the login console" quiet_console
+check "Grok Bot is a default app on both desktops (module, autostart, workspace 3, Super+G)" grok_bot_wired
+check "the Grok Bot binary is never shipped in the repo" grok_bot_not_shipped
+check "the Grok Bot updater validates the feed, builds as the user and installs with sudo pacman -U" grok_bot_updater
+check "a Grok Bot problem is only a warning" grok_bot_failure_is_soft
+check "a hand-copied update-grok-bot is replaced by the Demiarch one" grok_bot_adopts_old_updater
 check "matugen colors both desktops from the wallpaper, the default one, or the screen" wallpaper_colors
 check "both desktops get PSY's plugins, standard adds title bars, all guarded" plugins_ok
 

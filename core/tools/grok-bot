@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# title: Grok Bot
+# summary: Install or update the Grok Bot app
+# order: 55
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+#   demiarch grok-bot                  install Grok Bot, or update it to the latest release
+#   demiarch grok-bot --build-only     build the package and print the pacman -U command
+#   demiarch grok-bot --force          rebuild even when it is already the latest
+#
+# The same step demiarch update and demiarch converge run. Run it as your own account: the
+# build is never done as root, and sudo asks for your password to install.
+# ──────────────────────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+exec "$DEMIARCH_ROOT/packages/grok-bot/demiarch-grok-bot-update" "$@"

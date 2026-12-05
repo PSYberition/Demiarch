@@ -80,6 +80,13 @@ hl.window_rule({
   idle_inhibit = "none",
 })
 
+-- Grok Bot lives on workspace 3 and opens there without pulling you away from what you are doing.
+hl.window_rule({
+  name = "grok-bot-workspace",
+  match = { class = "^(grok-bot)$" },
+  workspace = "3 silent",
+})
+
 -- ── Dialogs ───────────────────────────────────────────────────────────────────────────────
 hl.window_rule({ name = "dialogs-float", match = { modal = true }, float = true, center = true })
 -- File pickers (GTK portal and in-app), with a comfortable size.

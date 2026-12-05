@@ -13,6 +13,7 @@ hl.bind("SUPER + W", hl.dsp.exec_cmd("brave-origin --new-window"))
 hl.bind("SUPER + A", hl.dsp.exec_cmd("pavucontrol"))
 hl.bind("SUPER + N", hl.dsp.exec_cmd("swaync-client -t -sw"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd(hypr .. "bar.sh toggle"))
+hl.bind("SUPER + G", hl.dsp.exec_cmd("grok-bot"))
 hl.bind("SUPER + slash", hl.dsp.exec_cmd(term .. " --class demiarch-float -e less " .. hypr .. "cheatsheet.txt"))
 hl.bind("SUPER + Escape", hl.dsp.exec_cmd(hypr .. "power.sh"))
 
